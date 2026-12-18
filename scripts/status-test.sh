@@ -1,13 +1,13 @@
 #!/bin/bash
 # App status test (12/18): Released / Beta. Against a LOCAL server started with DEV_LINKS=1 and ADMIN_EMAILS=boss@example.com.
-# Run on a fresh local seed: scripts/sql-local.sh seed/reset-local.sql && scripts/seed.sh --local
-# (an older local DB first needs: scripts/sql-local.sh seed/migrate-006.sql)
+# Run them all, each on its own fresh database: scripts/test-all.sh
 # Usage: scripts/status-test.sh [base]
 B="${1:-http://localhost:8787}"; O="Origin: $B"; P=0; F=0
 ok() { echo "PASS $1"; P=$((P+1)); }; bad() { echo "FAIL $1: $2"; F=$((F+1)); }
 jar() { echo "/tmp/djas-status-$1.jar"; }
+tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }   # own address per test user (sign-in limit is 10 an hour per address)
 signin() { local J; J=$(jar $1); : > $J
-  local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
+  local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -H "cf-connecting-ip: $(tip $1)" -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
   curl -s -b $J -c $J -H "$O" -o /dev/null -X POST "$B/api/auth/verify" -d "t=${L##*t=}"
   curl -s -b $J -c $J -H "$O" -H 'content-type: application/json' -X POST "$B/api/me/name" -d "{\"name\":\"$1\"}" >/dev/null; }
 as() { local who=$1 m=$2 path=$3 data=${4:-}; local J; J=$(jar $who)
@@ -15,7 +15,7 @@ as() { local who=$1 m=$2 path=$3 data=${4:-}; local J; J=$(jar $who)
 rev() { curl -s "$B/api/apps/$1/history" | python3 -c "import json,sys;print(json.load(sys.stdin)['revisions'][0]['id'])"; }
 setst() { as $1 PUT /api/apps/$2 "{\"status\":\"$3\",\"base_rev\":$(rev $2)}"; }
 st() { curl -s "$B/api/apps/$1" | python3 -c "import json,sys;print(json.load(sys.stdin)['app'].get('status'))"; }
-sqlx() { "$(dirname "$0")/../node_modules/.bin/wrangler" d1 execute "${DB_NAME:-app-sharing}" --local --cwd "$(dirname "$0")/.." -y --command "$1" >/dev/null 2>&1; }
+sqlx() { local r; r=$(curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 
 for u in boss user1 bld; do signin $u; done
 # user1 and bld are new accounts; age them past the 7-day link rule (status isn't a link, but the create test sends one)

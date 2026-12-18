@@ -4,8 +4,9 @@
 B="${1:-http://localhost:8787}"; O="Origin: $B"; P=0; F=0
 ok() { echo "PASS $1"; P=$((P+1)); }; bad() { echo "FAIL $1: $2"; F=$((F+1)); }
 jar() { echo "/tmp/djas-roles-$1.jar"; }
+tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }   # own address per test user (sign-in limit is 10 an hour per address)
 signin() { local J; J=$(jar $1); rm -f $J
-  local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
+  local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -H "cf-connecting-ip: $(tip $1)" -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
   curl -s -b $J -c $J -H "$O" -o /dev/null -X POST "$B/api/auth/verify" -d "t=${L##*t=}"
   curl -s -b $J -c $J -H "$O" -H 'content-type: application/json' -X POST "$B/api/me/name" -d "{\"name\":\"$1\"}" >/dev/null; }
 as() { local who=$1 m=$2 path=$3 data=${4:-}; local J; J=$(jar $who)
@@ -15,9 +16,9 @@ uid() { as boss GET "/api/admin/users?q=$1" | python3 -c "import json,sys;print(
 rev() { curl -s "$B/api/apps/$1/history" | python3 -c "import json,sys;print(json.load(sys.stdin)['revisions'][0]['id'])"; }
 appid() { as boss GET "/api/admin/apps?q=$1" | python3 -c "import json,sys;print([a['id'] for a in json.load(sys.stdin)['apps'] if a['slug']==sys.argv[1]][0])" "$1"; }
 
-# local D1 only (the dev server's database)
-sqlx() { "$(dirname "$0")/../node_modules/.bin/wrangler" d1 execute "${DB_NAME:-app-sharing}" --local --cwd "$(dirname "$0")/.." -y --command "$1" >/dev/null 2>&1; }
-sqlq() { "$(dirname "$0")/../node_modules/.bin/wrangler" d1 execute "${DB_NAME:-app-sharing}" --local --cwd "$(dirname "$0")/.." -y --json --command "$1" 2>/dev/null | python3 -c "import json,sys;print(json.load(sys.stdin)[0]['results'][0]['v'])"; }
+# the dev server's own database, through its local-only test hook (needs DEV_SQL=1; scripts/test-all.sh sets it)
+sqlx() { local r; r=$(curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
+sqlq() { curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")" | python3 -c "import json,sys;print(json.load(sys.stdin)['results'][0][0]['v'])"; }
 for u in boss mod1 user1 user2; do signin $u; done
 echo "Step 1 of 9: locked out unless moderator"
 [ "$(code user1 /admin)" = 404 ] && ok "user gets 404 at /admin" || bad "/admin user" "$(code user1 /admin)"

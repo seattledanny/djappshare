@@ -18,3 +18,5 @@ DEPLOY-ADDONS.sh
 .import-github.sql
 .import-github.report.md
 .import-github.count
+DEPLOY-STATUS.sh
+.test-results/

@@ -282,9 +282,17 @@ function ghHeaders(env, accept = 'application/vnd.github+json') {
   else if (githubEnabled(env)) h.authorization = 'Basic ' + btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`);
   return h;
 }
+// Local tests only: GITHUB_API points GitHub calls at scripts/fake-github.mjs on 127.0.0.1 (never on the live site:
+// it needs DEV_LINKS=1 and a 127.0.0.1 address, and the live config sets neither).
+const LOCAL_SITE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+const GH_API = 'https://api.github.com';
+const ghBase = env => env.DEV_LINKS === '1' && LOCAL_SITE.test(env.SITE_URL || '') && /^http:\/\/127\.0\.0\.1:\d+$/.test(env.GITHUB_API || '') ? env.GITHUB_API : GH_API;
 async function gh(env, path) {
   let r;
-  try { r = await fetch('https://api.github.com' + path, { headers: ghHeaders(env), signal: AbortSignal.timeout(10000) }); }
+  const base = ghBase(env);
+  const headers = ghHeaders(env);
+  if (base !== GH_API) delete headers.authorization;   // never send real keys to the fake
+  try { r = await fetch(base + path, { headers, signal: AbortSignal.timeout(10000) }); }
   catch { fail(502, 'GitHub didn\'t answer. Try again.'); }
   if (r.status === 404) return null;
   if (r.status === 403 || r.status === 429) fail(503, 'GitHub is busy. Try again in a few minutes.');
@@ -1437,6 +1445,23 @@ async function refreshStats(env) {
   if (results.length && !done) console.error('stats: no app refreshed (check the GitHub keys and migrate-007)');
 }
 
+// ---------- local test hook ----------
+// scripts/test-all.sh seeds and adjusts the dev server's own database through this (an outside
+// `wrangler d1 execute --local` doesn't reach a running dev server). Four locks, all needed:
+// DEV_SQL = a random key (32+ characters) that test-all.sh makes fresh for each run and the caller must send
+// in x-dev-sql; DEV_LINKS=1; a local SITE_URL (the live one is https://www.djappshare.org; wrangler dev
+// rewrites the request's host to the live route, so the local check is on SITE_URL, like the dev sign-in
+// links); POST. Anything else gets the normal 404.
+async function devSql(req, env) {
+  const key = env.DEV_SQL || '';
+  if (key.length < 32 || req.headers.get('x-dev-sql') !== key || env.DEV_LINKS !== '1' || !LOCAL_SITE.test(env.SITE_URL || '') || req.method !== 'POST') return err(404, 'Not found.');
+  const b = await body(req);
+  const list = Array.isArray(b.batch) ? b.batch : [b.sql];
+  if (!list.length || list.some(q => typeof q !== 'string' || !q.trim())) fail(400, 'Send sql or batch.');
+  const out = await env.DB.batch(list.map(q => env.DB.prepare(q)));
+  return json({ ok: true, results: out.map(r => r.results || []) });
+}
+
 // ---------- router ----------
 function sameOrigin(req, env) {
   const o = req.headers.get('origin');
@@ -1463,6 +1488,7 @@ async function route(req, env) {
   if (p === '/api/auth/verify' && m === 'GET') return verifyPage(req);
 
   if (m !== 'GET' && m !== 'HEAD' && !sameOrigin(req, env)) return err(403, 'Bad origin.');
+  if (p === '/api/dev/sql') return devSql(req, env);
 
   const user = await currentUser(req, env);
   let mm;

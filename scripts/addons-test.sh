@@ -1,12 +1,13 @@
 #!/bin/bash
 # Support link + click counts test (12/18) against a LOCAL server started with DEV_LINKS=1 and ADMIN_EMAILS=boss@example.com.
-# Run on a fresh local seed: scripts/sql-local.sh seed/reset-local.sql && scripts/seed.sh --local
+# Run them all, each on its own fresh database: scripts/test-all.sh
 # Usage: scripts/addons-test.sh [base]
 B="${1:-http://localhost:8787}"; O="Origin: $B"; P=0; F=0
 ok() { echo "PASS $1"; P=$((P+1)); }; bad() { echo "FAIL $1: $2"; F=$((F+1)); }
 jar() { echo "/tmp/djas-addons-$1.jar"; }
+tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }   # own address per test user (sign-in limit is 10 an hour per address)
 signin() { local J; J=$(jar $1); : > $J
-  local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
+  local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -H "cf-connecting-ip: $(tip $1)" -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
   curl -s -b $J -c $J -H "$O" -o /dev/null -X POST "$B/api/auth/verify" -d "t=${L##*t=}"
   curl -s -b $J -c $J -H "$O" -H 'content-type: application/json' -X POST "$B/api/me/name" -d "{\"name\":\"$1\"}" >/dev/null; }
 as() { local who=$1 m=$2 path=$3 data=${4:-}; local J; J=$(jar $who)
@@ -17,7 +18,7 @@ field() { python3 -c "import json,sys;d=json.load(sys.stdin);
 for k in sys.argv[1].split('.'): d=d.get(k) if isinstance(d,dict) else None
 print(d)" "$1"; }
 click() { curl -s -H "$O" -H 'content-type: application/json' -H "cf-connecting-ip: ${3:-10.0.0.1}" -X POST "$B/api/apps/$1/click" -d "{\"kind\":\"$2\"}"; }
-sqlx() { "$(dirname "$0")/../node_modules/.bin/wrangler" d1 execute "${DB_NAME:-app-sharing}" --local --cwd "$(dirname "$0")/.." -y --command "$1" >/dev/null 2>&1; }
+sqlx() { local r; r=$(curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 
 for u in boss user1 bld; do signin $u; done
 # bld = the claimed builder of dictat8 (website app, claimed by hand like Danny does for website builders)
@@ -62,10 +63,10 @@ DAYNO=$(( $(date +%s) / 86400 )); K="clkip:$(printf '%s' "${CLICK_SALT:-devsalt}
 sqlx "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 60) INSERT INTO rate (key, ts) SELECT '$K', CAST(strftime('%s','now') AS INTEGER) FROM n"
 b=$(curl -s $B/api/apps/sw1tcher | field app.clicks.d30); click sw1tcher out 10.0.0.77 >/dev/null
 r=$(curl -s $B/api/apps/sw1tcher | field app.clicks.d30); [ "$r" = "$b" ] && ok "60-a-day cap per address holds ($b -> $r)" || bad "cap" "$b -> $r"
-# race: 20 clicks at once from one new address = exactly 1
-b=$(curl -s $B/api/apps/openpad | field app.clicks.d30)
-for i in $(seq 1 20); do click openpad out 10.0.0.88 >/dev/null & done; wait
-r=$(curl -s $B/api/apps/openpad | field app.clicks.d30); [ "$r" = "$((b+1))" ] && ok "20 parallel clicks from one address = 1 ($b -> $r)" || bad "race" "$b -> $r"
+# race: 20 clicks at once from one new address = exactly 1 (music-guide: in the committed seed, no clicks yet)
+b=$(curl -s $B/api/apps/music-guide | field app.clicks.d30)
+for i in $(seq 1 20); do click music-guide out 10.0.0.88 >/dev/null & done; wait
+r=$(curl -s $B/api/apps/music-guide | field app.clicks.d30); [ "$r" = "$((b+1))" ] && ok "20 parallel clicks from one address = 1 ($b -> $r)" || bad "race" "$b -> $r"
 r=$(setsup bld dictat8 https://ko-fi.com/home); echo "$r" | grep -q 'your own page' && ok "ko-fi.com/home rejected (not a creator page)" || bad "blocklist" "$r"
 echo "Step 3 of 3: Most clicked board"
 r=$(curl -s "$B/api/clicks/top"); echo "$r" | python3 -c "import json,sys;d=json.load(sys.stdin);a=d['apps'];sys.exit(0 if a[0]['slug']=='cratescrape' and a[0]['n']>=2 and d['range']=='30' and d['total']>=3 else 1)" && ok "board: cratescrape on top, 30-day total" || bad "board" "$r"
