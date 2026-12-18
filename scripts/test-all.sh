@@ -1,5 +1,5 @@
 #!/bin/bash
-# DJ AppShare: run all four API test suites, each on its own fresh local database. LOCAL ONLY:
+# DJ AppShare: run all the API test suites, each on its own fresh local database. LOCAL ONLY:
 # nothing touches the live site, the live database, GitHub or real email.
 #   bash scripts/test-all.sh            (from anywhere; uses this checkout)
 # For each suite: start `wrangler dev` on a free port with an empty database in a temp folder, load
@@ -10,9 +10,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(api roles status addons)
+SUITES=(api roles status addons launch-rename launch-merge)   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 23;; addons) echo 34;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 23;; addons) echo 34;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
@@ -64,7 +64,8 @@ for s in "${SUITES[@]}"; do
     TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: server didn't start"); continue; fi
   if ! node "$ROOT/scripts/dev-sql.mjs" "$B" "$ROOT/schema.sql" "$ROOT/seed/seed.sql" "$ROOT/seed/migrate-002.sql" "$ROOT/seed/status-beta.sql"; then
     echo "  FAILED: seeding"; stop_dev; TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: seeding failed"); continue; fi
-  CLICK_SALT=devsalt bash "$ROOT/scripts/$s-test.sh" "$B" > "$OUTD/$s.out" 2>&1 & SP=$!
+  script=$s; arg=(); case $s in launch-*) script=launch; arg=("${s#launch-}");; esac
+  CLICK_SALT=devsalt bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
   ( sleep "$SUITE_LIMIT"; kill -- -"$SP" 2>/dev/null && echo "FAILED: $s took over ${SUITE_LIMIT}s, stopped" >> "$OUTD/$s.out" ) & WD=$!
   wait "$SP"; kill -- -"$WD" 2>/dev/null; kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
   pass=$(grep -c '^PASS' "$OUTD/$s.out"); fail=$(grep -cE '^FAIL|^FAILED|Traceback|test setup SQL failed' "$OUTD/$s.out"); want=$(min_pass "$s")

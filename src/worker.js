@@ -1462,6 +1462,8 @@ async function devSql(req, env) {
   return json({ ok: true, results: out.map(r => r.results || []) });
 }
 
+const MOVED = { 'mf3d-control': 'openpad' };
+
 // ---------- router ----------
 function sameOrigin(req, env) {
   const o = req.headers.get('origin');
@@ -1501,6 +1503,11 @@ async function route(req, env) {
     return new Response(page.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
 
+  // pages that moved (12/18: MF3D Control became OpenPad). Only while the old slug has no live page.
+  if ((mm = p.match(/^\/(app|api\/apps)\/([a-z0-9-]{1,60})(\/history)?\/?$/)) && MOVED[mm[2]] && (m === 'GET' || m === 'HEAD')) {
+    const old = await env.DB.prepare('SELECT hidden FROM apps WHERE slug = ?').bind(mm[2]).first();
+    if (!old || old.hidden === 2) return Response.redirect(`${env.SITE_URL || url.origin}/${mm[1]}/${MOVED[mm[2]]}${mm[3] || ''}${url.search}`, 301);
+  }
   if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/?$/)) && m === 'GET') return appPage(req, env, user, mm[1]);
   if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/history\/?$/)) && m === 'GET') return env.ASSETS.fetch(new Request(new URL('/history-page', req.url)));
 
