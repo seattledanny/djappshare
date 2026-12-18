@@ -1286,7 +1286,15 @@ async function route(req, env) {
   const m = req.method;
 
   // djappshare.org -> www.djappshare.org (same path)
-  if (env.APEX_HOST && url.hostname === env.APEX_HOST) return Response.redirect(env.SITE_URL + p + url.search, 301);
+  // and http:// -> https:// (only when the site itself is https, so local dev on http still works)
+  // 308 for writes so a POST stays a POST
+  const siteHost = env.SITE_URL ? new URL(env.SITE_URL).hostname : '';
+  if ((env.APEX_HOST && url.hostname === env.APEX_HOST) || (url.protocol === 'http:' && /^https:/.test(env.SITE_URL || '') && url.hostname === siteHost))
+    return Response.redirect(env.SITE_URL + p + url.search, m === 'GET' || m === 'HEAD' ? 301 : 308);
+  // the Worker runs first on every path (so the apex redirect above always fires); plain pages and files
+  // go straight to the static assets, with no sign-in lookup. NEW WORKER ROUTES must live under
+  // /api, /app, /img or /admin, or add them to this test.
+  if (!/^\/(api|app|img|admin)(\/|$)/.test(p) && p !== '/admin.html') return staticAsset(req, env);
   if (p.startsWith('/img/') && m === 'GET') return serveImage(env, p.slice(5));
   if (p === '/api/auth/verify' && m === 'GET') return verifyPage(req);
 
@@ -1356,7 +1364,18 @@ async function route(req, env) {
   return env.ASSETS.fetch(req);
 }
 
-const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+// public/_headers may not apply to assets the Worker serves, so set the same headers here
+async function staticAsset(req, env) {
+  const r = await env.ASSETS.fetch(req);
+  const res = new Response(r.body, r);
+  const p = new URL(req.url).pathname;
+  if (res.status === 200 && (p.startsWith('/js/') || p === '/style.css') && !res.headers.get('cache-control')) res.headers.set('cache-control', 'public, max-age=300');
+  res.headers.set('x-content-type-options', 'nosniff');
+  res.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  return res;
+}
+
+const PAGE_CSP = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 export default {
   async fetch(req, env) {
@@ -1373,6 +1392,11 @@ export default {
       res.headers.set('content-security-policy', PAGE_CSP);
       res.headers.set('x-content-type-options', 'nosniff');
       res.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+    }
+    // HTTPS only from now on in this browser (1 day to start; raise once it's been fine for a while)
+    if (new URL(req.url).protocol === 'https:' && /^https:/.test(env.SITE_URL || '')) {
+      res = new Response(res.body, res);
+      res.headers.set('strict-transport-security', 'max-age=86400');
     }
     return res;
   },

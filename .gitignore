@@ -10,3 +10,5 @@ PUSH-READY.md
 ASK-DANNY.md
 REVIEW-*.md
 scripts/impeccable.sh
+REDEPLOY.sh
+SYNC-PUBLIC.sh
