@@ -1,11 +1,20 @@
-import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge } from './common.js?v=20261218s';
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats } from './common.js?v=20261218gh';
 
 const PAGE = 20;
 const PLATFORMS = ['Mac', 'Windows', 'Web', 'iOS'];
 const PRICING = ['Free', 'Paid', 'Open source'];
 let apps = [], categories = [];
 const qs = new URLSearchParams(location.search);
-const f = { cat: qs.get('cat') || '', tags: new Set(qs.getAll('tag')), q: qs.get('q') || '', sort: qs.get('sort') === 'new' ? 'new' : 'top', noBeta: qs.get('beta') === '0', shown: PAGE };
+// sorts (12/18): Top (votes), New, Most downloaded + Most stars (GitHub stats; website apps go last)
+const SORTS = ['top', 'new', 'downloads', 'stars'];
+const gn = v => (v == null ? -1 : Number(v));
+const ORDER = {
+  top: (a, b) => b.votes - a.votes || b.created_at - a.created_at,
+  new: (a, b) => b.created_at - a.created_at,
+  downloads: (a, b) => gn(b.downloads) - gn(a.downloads) || gn(b.stars) - gn(a.stars) || b.votes - a.votes,
+  stars: (a, b) => gn(b.stars) - gn(a.stars) || b.votes - a.votes,
+};
+const f = { cat: qs.get('cat') || '', tags: new Set(qs.getAll('tag')), q: qs.get('q') || '', sort: SORTS.includes(qs.get('sort')) ? qs.get('sort') : 'top', noBeta: qs.get('beta') === '0', shown: PAGE };
 
 const chipsOf = a => [...a.platforms, ...a.pricing, ...a.tags];
 
@@ -45,7 +54,7 @@ function row(a, i) {
         <span class="cat">${esc(a.category)}</span>${chips.map((t, i) => `<span class="tag static${i > 2 ? ' hide-m' : ''}">${esc(t)}</span>`).join('')}
       </div>
       <div class="byline">
-        ${a.builder.name ? `<span>by ${esc(a.builder.name)}</span>` : ''}<a href="/app/${a.slug}#comments">${plural(a.comments, 'comment')}</a>${outLink(a)}
+        ${a.builder.name ? `<span>by ${esc(a.builder.name)}</span>` : ''}<a href="/app/${a.slug}#comments">${plural(a.comments, 'comment')}</a>${outLink(a)}${ghStats(a)}
       </div>
     </div>
   </li>`;
@@ -56,7 +65,7 @@ function syncUrl() {
   if (f.cat) p.set('cat', f.cat);
   for (const t of f.tags) p.append('tag', t);
   if (f.q) p.set('q', f.q);
-  if (f.sort === 'new') p.set('sort', 'new');
+  if (f.sort !== 'top') p.set('sort', f.sort);
   if (f.noBeta) p.set('beta', '0');
   history.replaceState(null, '', '/' + (p.toString() ? '?' + p : ''));
 }
@@ -80,7 +89,7 @@ function renderFilters() {
 
 function render(animate = true) {
   let list = apps.filter(matches);
-  list.sort(f.sort === 'new' ? (a, b) => b.created_at - a.created_at : (a, b) => b.votes - a.votes || b.created_at - a.created_at);
+  list.sort(ORDER[f.sort] || ORDER.top);
   const bits = [f.cat || 'all categories'];
   if (f.tags.size) bits.push([...f.tags].join(' + '));
   if (f.q) bits.push(`“${f.q}”`);

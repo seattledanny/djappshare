@@ -40,6 +40,24 @@ export function ago(sec) {
   return fmtDate(sec);
 }
 // Status badge (Danny 12/18): Released = no badge; Beta = a big work in progress.
+// GitHub stats (12/18): 12400 -> 12.4k
+export function compact(n) {
+  n = Number(n) || 0;
+  if (n < 1000) return String(n);
+  const [d, s] = n < 1e6 ? [1e3, 'k'] : n < 1e9 ? [1e6, 'M'] : [1e9, 'B'];
+  const v = n / d;
+  return (v < 10 ? Math.floor(v * 10) / 10 : Math.floor(v)).toString().replace(/\.0$/, '') + s;
+}
+export const GH_NOTE = 'Downloads = release files on GitHub. GitHub doesn\u2019t count clones or source-zip downloads.';
+// '↓ 12.4k · ★ 830' for list cards; '' for website apps or before the first refresh
+export function ghStats(a) {
+  if (!a || a.source !== 'github') return '';
+  const bits = [], said = [];
+  if (a.downloads > 0) { bits.push(`↓ ${compact(a.downloads)}`); said.push(`${Number(a.downloads).toLocaleString('en-US')} downloads`); }
+  if (a.stars != null) { bits.push(`★ ${compact(a.stars)}`); said.push(`${Number(a.stars).toLocaleString('en-US')} GitHub stars`); }
+  if (!bits.length) return '';
+  return `<span class="ghs" title="${a.downloads > 0 ? GH_NOTE : 'GitHub stars'}"><span class="sr">${said.join(', ')}</span><span aria-hidden="true">${bits.join(' · ')}</span></span>`;
+}
 export const betaBadge = a => a && a.status === 'beta' ? '<span class="beta" title="A big work in progress">Beta</span>' : '';
 // One-choice pick (role=radio buttons in a .picks.one group): arrows + click, calls onPick(value).
 export function wireRadio(group, onPick) {

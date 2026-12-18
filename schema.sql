@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   avatar_url TEXT,
   is_admin INTEGER NOT NULL DEFAULT 0,
-  role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user'
+  role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user' | 'seed' (the DJ AppShare account that started imported pages; can't sign in)
   banned_at INTEGER,
   banned_reason TEXT,
   banned_by INTEGER,
@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS apps (
   locked_at INTEGER,
   support_url TEXT,                   -- builder's tip jar link (Buy Me a Coffee / Ko-fi / GitHub Sponsors)
   status TEXT NOT NULL DEFAULT 'released', -- 'released' | 'beta' (big work in progress: BETA badge)
+  downloads INTEGER,                  -- GitHub: sum of download_count over all release files (daily cron)
+  forks INTEGER,
+  stats_at INTEGER,                   -- last GitHub stats refresh
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

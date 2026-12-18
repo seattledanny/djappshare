@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge } from './common.js?v=20261218s';
-import { openEditor } from './edit.js?v=20261218s';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE } from './common.js?v=20261218gh';
+import { openEditor } from './edit.js?v=20261218gh';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -197,9 +197,10 @@ function facts() {
   else rows.push(['Website', a.website_url ? `<a data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>` : 'No public link']);
   if (a.website_url && a.source === 'github') rows.push(['Website', `<a data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>`]);
   if (a.source === 'github') {
-    rows.push(['Stars', `<span class="mono">${a.stars ?? '—'}</span>`]);
-    if (a.release_tag) rows.push(['Release', `${esc(a.release_tag)}${a.release_date ? ' · ' + fmtDate(a.release_date, true) : ''}`]);
-    rows.push(['Updated', fmtDate(a.repo_updated || a.updated_at)]);
+    if (a.downloads != null) rows.push(['Downloads', `<span class="mono">${num(a.downloads)}</span> <span class="dim" title="${GH_NOTE}">release files <span class="tip" aria-hidden="true">ⓘ</span><span class="sr">. GitHub doesn’t count clones or source-zip downloads.</span></span>`]);
+    rows.push(['Stars', `<span class="mono">${a.stars == null ? '—' : num(a.stars)}</span>${a.forks != null ? ` <span class="dim">· ${num(a.forks)} ${a.forks === 1 ? 'fork' : 'forks'}</span>` : ''}`]);
+    if (a.release_tag) rows.push(['Latest release', `${esc(a.release_tag)}${a.release_date ? ' · ' + fmtDate(a.release_date) : ''}`]);
+    rows.push(['Last push', fmtDate(a.repo_updated || a.updated_at)]);
     rows.push(['License', a.license ? esc(a.license) + (a.pricing.includes('Open source') ? ' (open source)' : '') : 'None listed']);
   } else rows.push(['Updated', fmtDate(a.updated_at)]);
   rows.push(['Category', esc(a.category)]);
@@ -208,12 +209,12 @@ function facts() {
   rows.push(['Price', price.length ? esc(price.join(', ')) : (a.pricing.length ? 'Free' : 'Not set')]);
   rows.push(['Listed', fmtDate(a.created_at)]);
   const c = a.clicks || {};
-  rows.push(['Clicks out', `<span class="mono">${num(c.d30)}</span> <span class="dim">last 30 days</span>${c.total > c.d30 ? ` <span class="dim">· ${num(c.total)} all time</span>` : ''}`]);
+  rows.push(['Clicks out', `<span class="mono">${num(c.d30)}</span> <span class="dim nowrap">last 30 days</span>${c.total > c.d30 ? ` <span class="dim nowrap">· ${num(c.total)} all time</span>` : ''}`]);
   if (a.support_url && 'support_d30' in c) rows.push(['Support clicks', `<span class="mono">${num(c.support_d30)}</span> <span class="dim">last 30 days · only the builder sees this</span>`]);
   return `<div class="facts" id="sec-links" style="position:static">
     <div class="factshead"><span>Details</span>${edBtn('links', 'Edit links + status')}</div>
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
-    <p class="clicknote">Clicks out = taps from this page to the app's own links. Apps live on the builder's site or GitHub, so we can't see real downloads or forks. <a href="/popular">Most clicked</a></p>
+    <p class="clicknote">Clicks out = taps from this page to the app's own links. ${a.source === 'github' ? 'Downloads, stars and forks come from GitHub once a day. GitHub doesn’t count clones or source-zip downloads.' : 'This app lives on the builder’s own site, so we can’t see its real downloads.'} <a href="/popular">Most clicked</a></p>
     <hr>
     <div class="editlinks">
       <a class="linkbtn" href="/app/${a.slug}/history">Page history</a>

@@ -257,6 +257,7 @@ async function setName(req, env, user) {
   const b = await body(req);
   const name = clean(b.name, 30);
   if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{1,29}$/.test(name)) fail(400, 'Use 2 to 30 letters, numbers, dots, dashes or spaces.');
+  if (/^dj\s*app\s*share$/i.test(name.replace(/[._-]/g, ' '))) fail(400, 'That name is taken. Pick another.'); // the seed account's name
   await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.id).run();
   return json({ ok: true, name });
 }
@@ -391,6 +392,9 @@ async function githubInfo(env, input, { light = false } = {}) {
     website: repo.homepage ? (() => { try { return httpUrl(repo.homepage); } catch { return null; } })() : null,
     about,
     stars: repo.stargazers_count,
+    forks: repo.forks_count,
+    topics: Array.isArray(repo.topics) ? repo.topics.map(t => clean(t, 40)) : [],
+    prerelease: !!(release && release.prerelease),
     release_tag: release ? clean(release.tag_name, 40) : null,
     release_date: release ? release.published_at : null,
     release_url: release ? release.html_url : null,
@@ -419,7 +423,7 @@ function appJson(a, extra = {}) {
     slug: a.slug, name: a.name, tagline: a.tagline, about: a.about, source: a.source,
     repo: a.repo, repo_url: a.repo ? `https://github.com/${a.repo}` : null,
     website_url: a.website_url, download_url: a.download_url, support_url: a.support_url || null, status: appStatus(a.status),
-    stars: a.stars, release_tag: a.release_tag, release_date: a.release_date, license: a.license, repo_updated: a.repo_updated,
+    stars: a.stars, forks: a.forks ?? null, downloads: a.downloads ?? null, stats_at: a.stats_at || null, release_tag: a.release_tag, release_date: a.release_date, license: a.license, repo_updated: a.repo_updated,
     category: a.category, tags: arr(a.tags), pricing: arr(a.pricing), platforms: arr(a.platforms), shots: arr(a.shots),
     builder: { name: a.builder_name, login: a.builder_login, avatar: a.builder_avatar, line: a.builder_line, links: arr(a.builder_links) },
     claimed: !!a.claimed_by, shared_by: a.shared_name || 'someone',
@@ -1388,6 +1392,51 @@ async function upkeep(env) {
   }
 }
 
+// ---------- GitHub stats (12/18) ----------
+// For every app with a GitHub repo: downloads = the sum of download_count over ALL release files (every page
+// of releases), stars, forks, latest release, last push. The daily cron refreshes them, oldest first.
+// GitHub doesn't count clones or source-zip downloads, so "downloads" means release files only.
+const STATS_EVERY = 20 * 3600;   // refreshed at most once a day
+const STATS_BATCH = 150;         // apps per run
+const STATS_CALLS = 600;         // GitHub calls per run (5,000 an hour allowed with the app's keys)
+async function releaseDownloads(env, full) {
+  let total = 0, calls = 0, count = 0;
+  for (let page = 1; page <= 10; page++) {   // 1,000 releases max
+    const rel = await gh(env, `/repos/${full}/releases?per_page=100&page=${page}`); calls++;
+    if (rel === null && page === 1) break;   // repo gone: the caller handles it
+    if (!Array.isArray(rel)) throw new Error('GitHub sent a bad releases page');   // never save a partial total
+    count += rel.length;
+    for (const r of rel) for (const x of r.assets || []) total += Math.max(0, Number(x.download_count) || 0);
+    if (rel.length < 100) break;
+  }
+  return { total, calls, count };
+}
+async function refreshStats(env) {
+  const t = now();
+  const { results } = await env.DB.prepare(`SELECT id, slug, repo FROM apps WHERE source = 'github' AND repo IS NOT NULL AND hidden != 2
+      AND (stats_at IS NULL OR stats_at < ?) ORDER BY stats_at ASC NULLS FIRST LIMIT ?`).bind(t - STATS_EVERY, STATS_BATCH).all();
+  let calls = 0, done = 0;
+  for (const a of results) {
+    if (calls >= STATS_CALLS) break;
+    try {
+      const r = await gh(env, `/repos/${a.repo}`); calls++;
+      if (!r || r.private) { await env.DB.prepare('UPDATE apps SET stats_at = ? WHERE id = ?').bind(t, a.id).run(); continue; } // gone: the link check marks it
+      // 404 = no release (gh returns null); any other error skips this app and keeps its old numbers
+      const [latest, dl] = await Promise.all([gh(env, `/repos/${r.full_name}/releases/latest`), releaseDownloads(env, r.full_name)]);
+      calls += 1 + dl.calls;
+      await env.DB.prepare('UPDATE apps SET stars = ?, forks = ?, downloads = ?, release_tag = ?, release_date = ?, repo_updated = ?, stats_at = ? WHERE id = ?')
+        .bind(r.stargazers_count ?? null, r.forks_count ?? null, dl.total, latest ? clean(latest.tag_name, 40) : null, latest ? latest.published_at : null, r.pushed_at || null, now(), a.id).run();
+      done++;
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 503) { console.error('stats: GitHub rate limit, the rest wait for tomorrow'); break; }
+      console.error('stats', a.slug, e && e.message);
+      await env.DB.prepare('UPDATE apps SET stats_at = ? WHERE id = ?').bind(t, a.id).run().catch(() => {}); // try again tomorrow, not first in line
+    }
+  }
+  console.log(`stats: ${done} of ${results.length} apps, ${calls} GitHub calls`);
+  if (results.length && !done) console.error('stats: no app refreshed (check the GitHub keys and migrate-007)');
+}
+
 // ---------- router ----------
 function sameOrigin(req, env) {
   const o = req.headers.get('origin');
@@ -1518,6 +1567,8 @@ export default {
     return res;
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(upkeep(env));
+    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env)]).then(rs => rs.forEach((r, i) => {
+      if (r.status === 'rejected') console.error(i ? 'refreshStats failed:' : 'upkeep failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
+    })));
   },
 };

@@ -15,3 +15,6 @@ SYNC-PUBLIC.sh
 LIST-WIP-APPS.sh
 .status-once.sql
 DEPLOY-ADDONS.sh
+.import-github.sql
+.import-github.report.md
+.import-github.count

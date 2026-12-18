@@ -13,8 +13,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/style.css?v=20261218s">
-<script type="module" src="/js/home.js?v=20261218s"></script>
+<link rel="stylesheet" href="/style.css?v=20261218gh">
+<script type="module" src="/js/home.js?v=20261218gh"></script>
 </head>
 <body>
 <header class="top"></header>
@@ -51,6 +51,8 @@
         <div class="seg" role="group" aria-label="Sort">
           <button type="button" data-sort="top" aria-pressed="true">Top</button>
           <button type="button" data-sort="new" aria-pressed="false">New</button>
+          <button type="button" data-sort="downloads" aria-pressed="false" aria-label="Most downloaded" title="Most downloaded (GitHub release files; clones and source zips aren't counted)">Downloads</button>
+          <button type="button" data-sort="stars" aria-pressed="false" aria-label="Most stars" title="Most GitHub stars">Stars</button>
         </div>
       </div>
       <ul class="apps" id="apps"></ul>

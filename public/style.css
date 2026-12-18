@@ -696,3 +696,15 @@ a.stat:hover { border-color: var(--ink-3); }
 .picks .tag[role="radio"][aria-checked="true"]::before { content: '✓'; margin-right: 6px; }
 .listhead .betatoggle { height: 32px; font-weight: 600; }
 .listhead .betatoggle[hidden] { display: none; }
+.nowrap { white-space: nowrap; }
+
+/* GitHub stats (12/18): '↓ 12.4k · ★ 830' on cards, tooltip says what counts */
+.byline .ghs { color: var(--ink-2); white-space: nowrap; cursor: help; }
+.facts .tip { cursor: help; }
+@media (max-width: 560px) {
+  .listhead .seg button { padding: 0 9px; }
+}
+@media (max-width: 820px) {
+  .byline .ghs { flex-basis: 100%; margin-top: 2px; }
+  .byline .ghs::before { content: none; margin: 0; }
+}
