@@ -1,7 +1,7 @@
-import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats } from './common.js?v=20261218gh';
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats } from './common.js?v=20261218li';
 
 const PAGE = 20;
-const PLATFORMS = ['Mac', 'Windows', 'Web', 'iOS'];
+const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
 const PRICING = ['Free', 'Paid', 'Open source'];
 let apps = [], categories = [];
 const qs = new URLSearchParams(location.search);

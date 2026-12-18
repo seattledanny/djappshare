@@ -57,6 +57,14 @@ async function sniffLicense(full) {
 
 const q = v => v == null || (typeof v === 'number' && !Number.isFinite(v)) ? 'NULL' : typeof v === 'number' ? String(Math.trunc(v)) : `'${String(v).replace(/'/g, "''")}'`;
 const cell = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+// one line for the card: the first sentence if it fits, else cut at a word (the full text goes in About)
+function shortLine(s) {
+  s = String(s || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= 120) return s;
+  const first = s.match(/^(.{20,119}?[.!?])\s/);
+  if (first) return first[1];
+  return s.slice(0, 117).replace(/\s+\S*$/, '') + '…';
+}
 const thin = s => !s || s.trim().length < 20;
 const BETA_WORDS = /\b(beta|alpha|pre-?release|work in progress|wip|experimental)\b/i;
 
@@ -71,7 +79,9 @@ function betaWhy(info, dl) {
 }
 
 const list = JSON.parse(readFileSync(input, 'utf8'));
-const items = (Array.isArray(list) ? list : list.apps || []).filter(x => x && x.github).slice(0, Number(opt('--limit', 1e9)));
+const all = (Array.isArray(list) ? list : list.apps || []).filter(Boolean);
+const sites = all.filter(x => !x.github).slice(0, Number(opt('--limit', 1e9)));
+const items = all.filter(x => x.github).slice(0, Number(opt('--limit', 1e9)));
 
 // what's live now (public list): repo -> slug, plus every slug in use
 let live = [];
@@ -117,11 +127,11 @@ for (const c of items) {
     const desc = (info.tagline || '').trim();
     const f = {
       name: W.WIKI_CHECK.name(c.name || info.name),
-      tagline: W.WIKI_CHECK.tagline(thin(desc) ? (c.one_line || desc) : desc),
+      tagline: W.WIKI_CHECK.tagline(shortLine(thin(desc) ? (c.one_line || desc) : desc)),
       about: W.WIKI_CHECK.about(info.about || c.one_line || ''),
       category: W.WIKI_CHECK.category(W.CATEGORIES.includes(c.category) ? c.category : 'Other'),
       pricing: W.WIKI_CHECK.pricing([osi ? 'Open source' : 'Free']),
-      // unknown platforms stay empty ("Runs on: Not set", the wiki fills it); Linux isn't a site platform yet
+      // unknown platforms stay empty ("Runs on: Not set", the wiki fills it)
       platforms: (pl => pl.length ? W.WIKI_CHECK.platforms(pl) : [])((c.platforms || []).filter(p => W.PLATFORMS.includes(p))),
       shots: W.shotList(info.shots),
       status: why ? 'beta' : 'released',
@@ -140,6 +150,41 @@ SELECT ${[slug, f.name, f.tagline, f.about, 'github', info.repo, info.website, i
 WHERE NOT EXISTS (SELECT 1 FROM apps WHERE lower(repo) = lower(${q(info.repo)})) AND NOT EXISTS (SELECT 1 FROM apps WHERE slug = ${q(slug)});`);
     loaded.push({ slug, name: f.name, repo: info.repo + (info.fork_of ? ` (listed as fork ${info.fork_of})` : ''), status: f.status, why: why || '', price: f.pricing[0], license: info.license || 'none', downloads: dl.total, stars: info.stars, shots: f.shots.length });
   } catch (e) { skipped.push({ repo: info.repo, name: c.name, why: 'field check: ' + e.message }); }
+}
+
+// website apps (no GitHub repo): Larry's fields, no stats. Builder = the maker named on the list.
+const normUrl = u => String(u || '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');
+const liveSite = new Map(live.filter(a => a.website_url).map(a => [normUrl(a.website_url), a.slug]));
+const PRICE = { 'Open source': 'Open source', Free: 'Free', Paid: 'Paid' };
+const sqlNorm = col => `rtrim(replace(replace(replace(lower(${col}), 'https://', ''), 'http://', ''), 'www.', ''), '/')`;
+for (const c of sites) {
+  try {
+    if (!c.url) { skipped.push({ repo: '-', name: c.name, why: 'no link on the list' }); continue; }
+    const url = W.WIKI_CHECK.website_url(c.url);
+    if (liveSite.has(normUrl(url))) { already.push({ repo: url, slug: liveSite.get(normUrl(url)) }); continue; }
+    if (!PRICE[c.price]) { skipped.push({ repo: url, name: c.name, why: `price "${c.price}" isn't Free, Paid or Open source` }); continue; }
+    // Beta only on plain words: the line itself says beta/alpha, or the notes say "still beta" or a 0.x version
+    const why = /\b(beta|alpha)\b/i.test(c.one_line || '') || /\bstill beta\b/i.test(c.notes || '') ? 'list says beta' : /\bv0\.\d/i.test(c.notes || '') ? 'pre-1.0' : null;
+    const f = {
+      name: W.WIKI_CHECK.name(c.name),
+      tagline: W.WIKI_CHECK.tagline(shortLine(c.one_line)),
+      about: W.WIKI_CHECK.about(shortLine(c.one_line) === (c.one_line || '').trim() ? '' : c.one_line),   // no repeat of the tagline
+      category: W.WIKI_CHECK.category(W.CATEGORIES.includes(c.category) ? c.category : 'Other'),
+      pricing: W.WIKI_CHECK.pricing([PRICE[c.price]]),
+      platforms: (pl => pl.length ? W.WIKI_CHECK.platforms(pl) : [])((c.platforms || []).filter(p => W.PLATFORMS.includes(p))),
+      status: why ? 'beta' : 'released',
+    };
+    const maker = c.maker && !/not public|unknown/i.test(c.maker) ? W.WIKI_CHECK.builder_name(c.maker) : null;
+    let slug = W.slugify(f.name);
+    if (slugs.has(slug)) { skipped.push({ repo: url, name: c.name, why: `slug ${slug} taken` }); continue; }
+    slugs.add(slug);
+    liveSite.set(normUrl(url), slug);   // the same link twice on the list = one page
+    inserts.push(`INSERT INTO apps (slug, name, tagline, about, source, website_url, download_url, category, tags, pricing, platforms, shots, builder_name, builder_links, claimed_by, shared_by, status, created_at, updated_at)
+SELECT ${[slug, f.name, f.tagline, f.about, 'website', url, url, f.category, '[]', JSON.stringify(f.pricing), JSON.stringify(f.platforms), '[]', maker, '[]'].map(q).join(', ')},
+  NULL, (SELECT id FROM users WHERE role = 'seed' ORDER BY id LIMIT 1), ${q(f.status)}, ${T}, ${T}
+WHERE NOT EXISTS (SELECT 1 FROM apps WHERE ${sqlNorm('website_url')} = ${q(normUrl(url))}) AND NOT EXISTS (SELECT 1 FROM apps WHERE slug = ${q(slug)});`);
+    loaded.push({ slug, name: f.name, repo: url, status: f.status, why: why || '', price: f.pricing[0], license: '-', downloads: '-', stars: '-', shots: 0 });
+  } catch (e) { skipped.push({ repo: c.url, name: c.name, why: 'field check: ' + e.message }); }
 }
 
 // stats for every live GitHub app that isn't in the list (the first refresh; the daily cron keeps them fresh)
@@ -170,7 +215,7 @@ writeFileSync(OUT, sql);
 const md = [
   `# GitHub import list (${new Date(T * 1000).toISOString().slice(0, 10)})`, '',
   `New: ${loaded.length} · already on the site: ${already.length} · skipped: ${skipped.length}`, '',
-  '## Loaded', '', '| App | Repo | Status | Price | License | Downloads | Stars | Shots |', '|---|---|---|---|---|---|---|---|',
+  '## Loaded', '', '| App | Repo or site | Status | Price | License | Downloads | Stars | Shots |', '|---|---|---|---|---|---|---|---|',
   ...loaded.map(l => `| ${cell(l.name)} | ${cell(l.repo)} | ${l.status === 'beta' ? `Beta (${cell(l.why)})` : 'Released'} | ${l.price} | ${cell(l.license)} | ${l.downloads} | ${l.stars} | ${l.shots} |`), '',
   '## Already on the site (stats only)', '', ...(already.length ? already.map(a => `- ${a.repo} → /app/${a.slug}`) : ['- none']), '',
   '## Skipped', '', ...(skipped.length ? skipped.map(s => `- ${s.name || ''} (${s.repo}): ${s.why}`) : ['- none']), '',

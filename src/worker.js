@@ -3,7 +3,7 @@
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
-const PLATFORMS = ['Mac', 'Windows', 'Web', 'iOS'];
+const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
 const REPORT_REASONS = ['spam', 'broken', 'malware', 'other'];
 const HIDE_AT = 3;
 const DAY = 86400;
@@ -725,7 +725,7 @@ const WIKI_CHECK = {
   category: v => CATEGORIES.includes(v) ? v : fail(400, 'Pick a category.'),
   tags: v => tagList(v),
   pricing: v => pickList(v, PRICING, 'Free, Paid or Open source', true),
-  platforms: v => pickList(v, PLATFORMS, 'Mac, Windows, Web or iOS', true),
+  platforms: v => pickList(v, PLATFORMS, 'Mac, Windows, Linux, Web or iOS', true),
   shots: v => shotList(v),
   website_url: v => httpUrl(v),
   builder_name: v => clean(v, 60) || null,
