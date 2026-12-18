@@ -39,6 +39,19 @@ export function ago(sec) {
   if (d < 30) { const w = Math.floor(d / 7); return `${w} week${w > 1 ? 's' : ''} ago`; }
   return fmtDate(sec);
 }
+// Status badge (Danny 12/18): Released = no badge; Beta = a big work in progress.
+export const betaBadge = a => a && a.status === 'beta' ? '<span class="beta" title="A big work in progress">Beta</span>' : '';
+// One-choice pick (role=radio buttons in a .picks.one group): arrows + click, calls onPick(value).
+export function wireRadio(group, onPick) {
+  const btns = $$('[role="radio"]', group);
+  const pick = (b, focus) => { btns.forEach(x => { x.setAttribute('aria-checked', String(x === b)); x.tabIndex = x === b ? 0 : -1; }); if (focus) b.focus(); onPick && onPick(b.dataset.v); };
+  btns.forEach((b, i) => {
+    b.tabIndex = b.getAttribute('aria-checked') === 'true' ? 0 : -1;
+    b.onclick = () => pick(b);
+    b.onkeydown = e => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); pick(btns[(i + d + btns.length) % btns.length], true); } };
+  });
+}
+export const radioValue = group => (($$('[role="radio"]', group).find(b => b.getAttribute('aria-checked') === 'true')) || {}).dataset?.v;
 export const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
 
 let toastTimer;
@@ -83,6 +96,7 @@ export const ICONS = `<svg width="0" height="0" style="position:absolute" aria-h
 <symbol id="tagi" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M1.5 8.6V2.2c0-.4.3-.7.7-.7h6.4l6 6-7.1 7.1z"/><circle cx="5" cy="5" r="1.2" fill="currentColor"/></symbol>
 <symbol id="clock" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></g></symbol>
 <symbol id="lock" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="7" width="10" height="7.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></g></symbol>
+<symbol id="heart" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M8 14s-5.8-3.5-5.8-7.6A3.1 3.1 0 0 1 8 4.6a3.1 3.1 0 0 1 5.8 1.8C13.8 10.5 8 14 8 14z"/></symbol>
 <symbol id="pen" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M10.8 2.2l3 3L5.5 13.5 2 14l.5-3.5z"/></symbol>
 <symbol id="sun" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3 3l1.1 1.1M11.9 11.9 13 13M3 13l1.1-1.1M11.9 4.1 13 3"/></g></symbol>
 <symbol id="moon" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M13.6 10.2A6 6 0 0 1 5.8 2.4a6 6 0 1 0 7.8 7.8z"/></symbol>
@@ -256,7 +270,7 @@ function hashDialogs() {
 
 const FOOT = `<div class="wrap">
   <span>A public wiki of DJ apps. We don't host or check apps. They live on the builder's own site or GitHub.</span>
-  <span><a href="/about">About</a> · <a href="/about#rules">Rules</a> · <a href="/about#problem">Report a problem</a></span>
+  <span><a href="/popular">Most clicked</a> · <a href="/about">About</a> · <a href="/about#rules">Rules</a> · <a href="/about#problem">Report a problem</a></span>
 </div>`;
 
 export async function boot(opts = {}) {

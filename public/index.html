@@ -13,8 +13,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/style.css">
-<script type="module" src="/js/home.js"></script>
+<link rel="stylesheet" href="/style.css?v=20261218s">
+<script type="module" src="/js/home.js?v=20261218s"></script>
 </head>
 <body>
 <header class="top"></header>
@@ -46,6 +46,8 @@
       <h2 class="sr" id="appsh">Apps</h2>
       <div class="listhead">
         <div class="active-filters"><span class="count" id="count" aria-live="polite">Loading…</span></div>
+        <a class="linkbtn hide-s" href="/popular" style="margin-left:auto">Most clicked</a>
+        <button class="tag betatoggle" type="button" id="hidebeta" aria-pressed="false" hidden title="Beta = a big work in progress">Hide betas</button>
         <div class="seg" role="group" aria-label="Sort">
           <button type="button" data-sort="top" aria-pressed="true">Top</button>
           <button type="button" data-sort="new" aria-pressed="false">New</button>

@@ -1,15 +1,16 @@
-import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state } from './common.js';
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge } from './common.js?v=20261218s';
 
 const PAGE = 20;
 const PLATFORMS = ['Mac', 'Windows', 'Web', 'iOS'];
 const PRICING = ['Free', 'Paid', 'Open source'];
 let apps = [], categories = [];
 const qs = new URLSearchParams(location.search);
-const f = { cat: qs.get('cat') || '', tags: new Set(qs.getAll('tag')), q: qs.get('q') || '', sort: qs.get('sort') === 'new' ? 'new' : 'top', shown: PAGE };
+const f = { cat: qs.get('cat') || '', tags: new Set(qs.getAll('tag')), q: qs.get('q') || '', sort: qs.get('sort') === 'new' ? 'new' : 'top', noBeta: qs.get('beta') === '0', shown: PAGE };
 
 const chipsOf = a => [...a.platforms, ...a.pricing, ...a.tags];
 
 function matches(a) {
+  if (f.noBeta && a.status === 'beta') return false;
   if (f.cat && a.category !== f.cat) return false;
   const chips = chipsOf(a).map(x => x.toLowerCase());
   for (const t of f.tags) if (!chips.includes(t.toLowerCase())) return false;
@@ -23,7 +24,7 @@ function matches(a) {
 function outLink(a) {
   if (a.source === 'github' && a.repo_url) return `<a class="out" href="${esc(safeUrl(a.repo_url))}" rel="noopener nofollow" target="_blank">GitHub ↗</a>`;
   if (a.website_url) return `<a class="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>`;
-  return '<span class="soon">Not out yet</span>';
+  return '';
 }
 
 function row(a, i) {
@@ -38,7 +39,7 @@ function row(a, i) {
     </div>
     ${shot}
     <div class="body">
-      <h3><a href="/app/${a.slug}">${esc(a.name)}</a></h3>
+      <h3><a href="/app/${a.slug}">${esc(a.name)}</a>${betaBadge(a)}</h3>
       <p class="desc">${esc(a.tagline)}</p>
       <div class="meta">
         <span class="cat">${esc(a.category)}</span>${chips.map((t, i) => `<span class="tag static${i > 2 ? ' hide-m' : ''}">${esc(t)}</span>`).join('')}
@@ -56,6 +57,7 @@ function syncUrl() {
   for (const t of f.tags) p.append('tag', t);
   if (f.q) p.set('q', f.q);
   if (f.sort === 'new') p.set('sort', 'new');
+  if (f.noBeta) p.set('beta', '0');
   history.replaceState(null, '', '/' + (p.toString() ? '?' + p : ''));
 }
 
@@ -81,11 +83,12 @@ function render(animate = true) {
   const bits = [f.cat || 'all categories'];
   if (f.tags.size) bits.push([...f.tags].join(' + '));
   if (f.q) bits.push(`“${f.q}”`);
+  if (f.noBeta) bits.push('no betas');
   $('#count').textContent = `${plural(list.length, 'app')} · ${bits.join(' · ')}`;
   const ul = $('#apps');
   if (!list.length) {
     ul.innerHTML = `<li class="empty">${apps.length ? 'Nothing matches. <button class="linkbtn" type="button" id="clear">Clear filters</button>' : 'No apps yet.'}</li>`;
-    $('#clear')?.addEventListener('click', () => { f.cat = ''; f.tags.clear(); f.q = ''; $$('input[type=search]').forEach(i => i.value = ''); update(); });
+    $('#clear')?.addEventListener('click', () => { f.cat = ''; f.tags.clear(); f.q = ''; f.noBeta = false; $('#hidebeta').setAttribute('aria-pressed', 'false'); $$('input[type=search]').forEach(i => i.value = ''); update(); });
   } else {
     ul.innerHTML = list.slice(0, f.shown).map(row).join('');
     if (animate) stagger($$('.app', ul));
@@ -103,6 +106,7 @@ function wire() {
     if (tag) { const t = tag.dataset.tag; f.tags.has(t) ? f.tags.delete(t) : f.tags.add(t); update(); return; }
     const sort = e.target.closest('[data-sort]');
     if (sort) { f.sort = sort.dataset.sort; $$('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b === sort))); syncUrl(); render(); return; }
+    if (e.target.closest('#hidebeta')) { f.noBeta = !f.noBeta; $('#hidebeta').setAttribute('aria-pressed', String(f.noBeta)); update(); return; }
     const up = e.target.closest('.app .up');
     if (up) {
       if (!requireUser()) return;
@@ -124,6 +128,7 @@ function wire() {
     form.addEventListener('submit', e => { e.preventDefault(); onSearch(inp.value); });
   }
   $$('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.sort === f.sort)));
+  $('#hidebeta').setAttribute('aria-pressed', String(f.noBeta));
 }
 
 (async () => {
@@ -133,6 +138,7 @@ function wire() {
     apps = data.apps; categories = data.categories;
   } catch { $('#count').textContent = 'Couldn\'t load apps. Refresh to try again.'; }
   await mePromise;
+  $('#hidebeta').hidden = !apps.some(a => a.status === 'beta') && !f.noBeta;   // no betas listed: no toggle
   wire();
   update();
   document.addEventListener('named', () => { });

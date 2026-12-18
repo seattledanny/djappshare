@@ -12,3 +12,6 @@ REVIEW-*.md
 scripts/impeccable.sh
 REDEPLOY.sh
 SYNC-PUBLIC.sh
+LIST-WIP-APPS.sh
+.status-once.sql
+DEPLOY-ADDONS.sh

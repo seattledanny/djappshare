@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP } from './common.js';
+import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge } from './common.js?v=20261218s';
 
 const qs = new URLSearchParams(location.search);
 const editSlug = qs.get('edit');
@@ -40,7 +40,7 @@ function preview() {
   const cat = $('#cat').value;
   $('#pv').innerHTML = `<div class="vote"><button class="up" type="button" aria-pressed="false" aria-label="Vote up (preview)" tabindex="-1">${UP}</button><span class="n">0</span></div>
     ${shot}
-    <div class="body"><h3>${esc(v.name || 'App name')}</h3><p class="desc">${esc(v.tagline || 'One line about it.')}</p>
+    <div class="body"><h3>${esc(v.name || 'App name')}${betaBadge({ status: radioValue($('#status')) })}</h3><p class="desc">${esc(v.tagline || 'One line about it.')}</p>
     <div class="meta">${cat ? `<span class="cat">${esc(cat)}</span>` : '<span style="color:var(--ink-3)">Pick a category</span>'}${chips.map(t => `<span class="tag static">${esc(t)}</span>`).join('')}</div></div>`;
   $('#shortcount').textContent = `${$('#short').value.length} / 120`;
   $('#wshortcount').textContent = `${$('#wshort').value.length} / 120`;
@@ -128,7 +128,7 @@ async function submit(e) {
   $('#posterr').textContent = '';
   if (!requireUser()) return;
   const v = values();
-  const payload = { ...v, source: src, category: $('#cat').value, tags, pricing: picked('pricing'), platforms: picked('platforms') };
+  const payload = { ...v, source: src, category: $('#cat').value, tags, pricing: picked('pricing'), platforms: picked('platforms'), status: radioValue($('#status')) || 'released' };
   if (src === 'github') {
     if (!gh) { $('#posterr').textContent = 'Paste the repo link and tap Fetch first.'; return; }
     payload.repo = gh.repo;
@@ -157,7 +157,8 @@ function wire() {
   $('#fetch').onclick = doFetch;
   $('#repo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doFetch(); } });
   $('#repo').addEventListener('paste', () => setTimeout(() => { if (/github\.com\/[^/]+\/[^/\s]+/.test($('#repo').value)) doFetch(); }, 0));
-  $$('.picks .tag').forEach(t => t.onclick = () => { t.setAttribute('aria-pressed', String(t.getAttribute('aria-pressed') !== 'true')); preview(); });
+  wireRadio($('#status'), () => preview());
+  $$('.picks:not(.one) .tag').forEach(t => t.onclick = () => { t.setAttribute('aria-pressed', String(t.getAttribute('aria-pressed') !== 'true')); preview(); });
   $('#form').addEventListener('input', preview);
   $('#cat').addEventListener('change', preview);
   $('#tagin').addEventListener('keydown', e => {

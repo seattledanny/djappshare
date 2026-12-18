@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS apps (
   locked INTEGER NOT NULL DEFAULT 0,  -- 1 = locked from edits by a moderator
   locked_by INTEGER,
   locked_at INTEGER,
+  support_url TEXT,                   -- builder's tip jar link (Buy Me a Coffee / Ko-fi / GitHub Sponsors)
+  status TEXT NOT NULL DEFAULT 'released', -- 'released' | 'beta' (big work in progress: BETA badge)
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -164,3 +166,13 @@ CREATE TABLE IF NOT EXISTS mod_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mod_log_time ON mod_log(created_at);
+
+-- clicks out (12/18): one row per app per day per kind ('out' | 'support')
+CREATE TABLE IF NOT EXISTS clicks (
+  app_id INTEGER NOT NULL,
+  day INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  n INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, day, kind)
+);
+CREATE INDEX IF NOT EXISTS clicks_day ON clicks(day, kind);

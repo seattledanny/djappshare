@@ -1,2 +1,2 @@
-import { boot } from './common.js';
+import { boot } from './common.js?v=20261218s';
 boot();

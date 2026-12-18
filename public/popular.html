@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/js/theme.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css?v=20261218s">
+<title>Most clicked — DJ AppShare</title>
+<meta name="description" content="The DJ apps people click through to most on DJ AppShare.">
+<script type="module" src="/js/popular.js?v=20261218s"></script>
+</head>
+<body>
+<header class="top"></header>
+<main class="wrap"><div class="page board">
+  <h1>Most clicked</h1>
+  <p>Which apps people head off to try. A click counts when someone taps through to an app's GitHub, website or download link, once per network per app per day.</p>
+  <p class="notice">These are clicks, not downloads. Every app lives on its builder's own site or GitHub, so we can't see real downloads, installs or forks.</p>
+  <div class="listhead boardhead">
+    <span class="count" id="count" aria-live="polite">Loading…</span>
+    <div class="seg" role="group" aria-label="Time range">
+      <button type="button" data-range="30" aria-pressed="true">Last 30 days</button>
+      <button type="button" data-range="all" aria-pressed="false">All time</button>
+    </div>
+  </div>
+  <ol class="boardlist" id="board"></ol>
+</div></main>
+<footer class="foot"></footer>
+</body>
+</html>

@@ -9,3 +9,4 @@ DELETE FROM login_tokens;
 DELETE FROM rate;
 DELETE FROM uploads;
 DELETE FROM revisions;
+DELETE FROM clicks;

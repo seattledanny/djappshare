@@ -1,14 +1,14 @@
 // Page history: every change to one app page, a diff for each, and one-click restore.
-import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser } from './common.js';
+import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser } from './common.js?v=20261218s';
 
 const slug = (location.pathname.match(/^\/app\/([a-z0-9-]{1,60})\/history/) || [])[1];
 const LABEL = {
   name: 'Name', tagline: 'One line', category: 'Category', pricing: 'Price', platforms: 'Runs on', tags: 'Tags',
   about: 'What it does', shots: 'Screenshots', website_url: 'Website', builder_name: 'Built by', builder_line: 'Builder line',
-  builder_links: 'Builder links', videos: 'Walkthroughs',
+  builder_links: 'Builder links', support_url: 'Support link', status: 'Status', videos: 'Walkthroughs',
 };
 const KEYS = Object.keys(LABEL);
-const TEXT = new Set(['name', 'tagline', 'category', 'about', 'website_url', 'builder_name', 'builder_line']);
+const TEXT = new Set(['name', 'tagline', 'category', 'about', 'website_url', 'builder_name', 'builder_line', 'support_url', 'status']);
 const CHIPS = new Set(['pricing', 'platforms', 'tags']);
 const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
 
@@ -83,7 +83,10 @@ function shotsDiff(before, after) {
 const linkLabel = l => `${{ site: 'Site', github: 'GitHub', instagram: 'Instagram' }[l.kind] || l.kind}: ${host(l.url) || l.url}`;
 const videoLabel = id => { const v = H.videos[id]; return v ? esc(v.title || `${v.provider} video`) : 'a video'; };
 
+// status shows as a word; versions saved before status existed have none (shown as no value)
+const statusWord = o => ({ ...o, status: o.status === 'beta' ? 'Beta' : o.status ? 'Released' : undefined });
 function diffHtml(prev, cur) {
+  prev = statusWord(prev || {}); cur = statusWord(cur || {});
   const keys = KEYS.filter(k => !same(prev[k], cur[k]) && !(prev[k] == null && cur[k] == null));
   if (!keys.length) return '<p class="ghost">No visible change.</p>';
   return keys.map(k => {

@@ -56,6 +56,22 @@ function httpUrl(s, { required = false } = {}) {
   return u.toString();
 }
 
+// Support link (12/18): the builder's tip jar. Links only, three sites, no money ever goes through DJ AppShare.
+const SUPPORT_SITES = 'Buy Me a Coffee, Ko-fi or GitHub Sponsors';
+function supportUrl(v) {
+  const u = httpUrl(v);
+  if (!u) return null;
+  const x = new URL(u);
+  const h = x.hostname.toLowerCase().replace(/^www\./, '');
+  const ok = ((h === 'buymeacoffee.com' || h === 'ko-fi.com') && /^\/[A-Za-z0-9_.-]{1,60}\/?$/.test(x.pathname))
+    || (h === 'github.com' && /^\/sponsors\/[A-Za-z0-9-]{1,40}\/?$/.test(x.pathname));
+  const first = x.pathname.split('/')[1].toLowerCase();
+  const NOT_A_PAGE = ['home', 'login', 'signin', 'signup', 'register', 'explore', 'explore-creators', 'manage', 'account', 'settings', 'dashboard', 'about', 'faq', 'shop', 'search', 'pricing', 'terms', 'privacy'];
+  if (ok && h !== 'github.com' && NOT_A_PAGE.includes(first)) fail(400, 'Paste the link to your own page on that site.');
+  if (!ok || x.username || x.password || x.port) fail(400, `The Support link must be a ${SUPPORT_SITES} page.`);
+  return `https://${h}${x.pathname.replace(/\/$/, '')}`; // https, no www, no query or #
+}
+
 function slugify(name) {
   return name.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'app';
 }
@@ -395,11 +411,14 @@ async function githubInfo(env, input, { light = false } = {}) {
 }
 
 // ---------- apps ----------
+// Status (Danny, 12/18): 'released' (default, no badge) or 'beta' (a big work in progress, orange BETA badge).
+const STATUSES = ['released', 'beta'];
+const appStatus = v => v === 'beta' ? 'beta' : 'released';
 function appJson(a, extra = {}) {
   return {
     slug: a.slug, name: a.name, tagline: a.tagline, about: a.about, source: a.source,
     repo: a.repo, repo_url: a.repo ? `https://github.com/${a.repo}` : null,
-    website_url: a.website_url, download_url: a.download_url,
+    website_url: a.website_url, download_url: a.download_url, support_url: a.support_url || null, status: appStatus(a.status),
     stars: a.stars, release_tag: a.release_tag, release_date: a.release_date, license: a.license, repo_updated: a.repo_updated,
     category: a.category, tags: arr(a.tags), pricing: arr(a.pricing), platforms: arr(a.platforms), shots: arr(a.shots),
     builder: { name: a.builder_name, login: a.builder_login, avatar: a.builder_avatar, line: a.builder_line, links: arr(a.builder_links) },
@@ -445,7 +464,9 @@ async function appDetail(env, user, slug) {
   // wiki: anyone signed in can remove a walkthrough; the builder's pinned one is builder-only
   const videos = vd.results.map(({ added_by, ...v }) => ({ ...v, removable: !!user && (!v.pinned || builderish) }));
   const wiki = await wikiInfo(env, a);
+  const clicks = await clickCounts(env, a.id, builderish);
   return appJson(a, {
+    clicks,
     voted, comments_list: comments, videos, can_remove: await canRemove(env, user, a), can_claim: canClaim, is_owner: isOwner,
     is_builder: !!user && user.id === a.claimed_by, locked: builderish ? [] : lockedKeys(a), ...wiki,
   });
@@ -534,6 +555,7 @@ async function appFields(env, b) {
     name: WIKI_CHECK.name(b.name), tagline: WIKI_CHECK.tagline(b.tagline), about: WIKI_CHECK.about(b.about),
     category: WIKI_CHECK.category(b.category), tags: tagList(b.tags), pricing: WIKI_CHECK.pricing(b.pricing),
     platforms: WIKI_CHECK.platforms(b.platforms), shots: shotList(b.shots), website_url: httpUrl(b.website_url), source,
+    status: b.status == null || b.status === '' ? 'released' : WIKI_CHECK.status(b.status),
   };
   if (source === 'github') {
     const info = await githubInfo(env, b.repo);
@@ -580,11 +602,11 @@ async function createApp(req, env, user) {
   const claimed = f.source === 'github' && user.github_id && f.builder_github_id && Number(user.github_id) === Number(f.builder_github_id) ? user.id : null;
   const t = now();
   const row = await env.DB.prepare(`INSERT INTO apps (slug, name, tagline, about, source, repo, website_url, download_url, stars, release_tag, release_date, license, repo_updated,
-      category, tags, pricing, platforms, shots, builder_name, builder_login, builder_avatar, builder_line, builder_links, claimed_by, shared_by, created_at, updated_at, builder_github_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(
+      category, tags, pricing, platforms, shots, builder_name, builder_login, builder_avatar, builder_line, builder_links, claimed_by, shared_by, created_at, updated_at, builder_github_id, status)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(
     slug, f.name, f.tagline, f.about, f.source, f.repo || null, f.website_url, f.download_url, f.stars ?? null, f.release_tag || null, f.release_date || null, f.license || null, f.repo_updated || null,
     f.category, JSON.stringify(f.tags), JSON.stringify(f.pricing), JSON.stringify(f.platforms), JSON.stringify(f.shots),
-    f.builder_name || null, f.builder_login || null, f.builder_avatar || null, f.builder_line || null, JSON.stringify(f.builder_links || []), claimed, user.id, t, t, f.builder_github_id || null
+    f.builder_name || null, f.builder_login || null, f.builder_avatar || null, f.builder_line || null, JSON.stringify(f.builder_links || []), claimed, user.id, t, t, f.builder_github_id || null, f.status
   ).first();
   const a = await env.DB.prepare('SELECT * FROM apps WHERE id = ?').bind(row.id).first();
   await ensureBase(env, a, await wikiState(env, a));
@@ -593,14 +615,15 @@ async function createApp(req, env, user) {
 
 // ---------- wiki: open edits, history, restore ----------
 // The editable state of a page. Every edit stores the full state after it, so any version can be restored.
-const WIKI_KEYS = ['name', 'tagline', 'about', 'category', 'tags', 'pricing', 'platforms', 'shots', 'website_url', 'builder_name', 'builder_line', 'builder_links', 'videos'];
-const KEY_WORD = { name: 'name', tagline: 'one-liner', about: 'about', category: 'category', tags: 'tags', pricing: 'price', platforms: 'platforms', shots: 'screenshots', website_url: 'website link', builder_name: 'Built by', builder_line: 'Built by', builder_links: 'Built by', videos: 'walkthroughs' };
+const WIKI_KEYS = ['name', 'tagline', 'about', 'category', 'tags', 'pricing', 'platforms', 'shots', 'website_url', 'builder_name', 'builder_line', 'builder_links', 'support_url', 'status', 'videos'];
+const KEY_WORD = { name: 'name', tagline: 'one-liner', about: 'about', category: 'category', tags: 'tags', pricing: 'price', platforms: 'platforms', shots: 'screenshots', website_url: 'website link', builder_name: 'Built by', builder_line: 'Built by', builder_links: 'Built by', support_url: 'Support link', status: 'status', videos: 'walkthroughs' };
 
-// After the builder claims a page, the Built by box and the download link are theirs alone.
+// After the builder claims a page, the Built by box, the download link and the status (Released / Beta) are theirs alone.
+// The Support link (a tip jar) is the builder's alone from day one: on an unclaimed page only the admin can set it.
 function lockedKeys(a) {
-  if (!a.claimed_by) return [];
+  if (!a.claimed_by) return ['support_url'];
   // website_url: for website apps it IS the download link; on GitHub apps it sits next to Download
-  return ['builder_name', 'builder_line', 'builder_links', 'website_url'];
+  return ['builder_name', 'builder_line', 'builder_links', 'website_url', 'support_url', 'status'];
 }
 // A moderator's page lock stops everyone except moderators and the page's claimed builder (Danny, 12/18).
 const lockFree = (user, a) => !!user && (user.mod || (!!a.claimed_by && user.id === a.claimed_by));
@@ -618,7 +641,7 @@ async function wikiState(env, a) {
     name: a.name, tagline: a.tagline, about: a.about || '', category: a.category,
     tags: arr(a.tags), pricing: arr(a.pricing), platforms: arr(a.platforms), shots: arr(a.shots),
     website_url: a.website_url || null, builder_name: a.builder_name || null, builder_line: a.builder_line || null,
-    builder_links: arr(a.builder_links), videos: vids.filter(v => v.hidden === 0).map(v => v.id),
+    builder_links: arr(a.builder_links), support_url: a.support_url || null, status: appStatus(a.status), videos: vids.filter(v => v.hidden === 0).map(v => v.id),
   };
 }
 async function latestRev(env, appId) {
@@ -655,10 +678,10 @@ async function saveState(env, user, a, baseRev, before, after, summary, revertOf
   const GUARD = '(SELECT COALESCE(MAX(id), 0) FROM revisions WHERE app_id = ?) = ? AND ((SELECT locked FROM apps WHERE id = ?) = 0 OR ? = 1)';
   const G = [a.id, baseRev, a.id, lockFree(user, a) ? 1 : 0];
   const stmts = [env.DB.prepare(`UPDATE apps SET name=?, tagline=?, about=?, category=?, tags=?, pricing=?, platforms=?, shots=?, website_url=?, download_url=?,
-      builder_name=?, builder_line=?, builder_links=?, link_status=?, link_fails=?, updated_at=? WHERE id=? AND ${GUARD}`).bind(
+      builder_name=?, builder_line=?, builder_links=?, support_url=?, status=?, link_status=?, link_fails=?, updated_at=? WHERE id=? AND ${GUARD}`).bind(
     after.name, after.tagline, after.about, after.category, JSON.stringify(after.tags), JSON.stringify(after.pricing), JSON.stringify(after.platforms), JSON.stringify(after.shots),
     after.website_url, a.source === 'website' ? after.website_url : a.download_url,
-    after.builder_name, after.builder_line, JSON.stringify(after.builder_links),
+    after.builder_name, after.builder_line, JSON.stringify(after.builder_links), after.support_url || null, appStatus(after.status),
     linkChanged ? null : a.link_status, linkChanged ? 0 : a.link_fails, now(), a.id, ...G)];
   if (keys.includes('videos')) {
     // 3 = taken off by an edit (restorable). Report-hidden (1), admin-removed (2) and the pinned video are never touched.
@@ -704,6 +727,8 @@ const WIKI_CHECK = {
   builder_name: v => clean(v, 60) || null,
   builder_line: v => clean(v, 160) || null,
   builder_links: v => builderLinks(v),
+  support_url: v => supportUrl(v),
+  status: v => STATUSES.includes(v) ? v : fail(400, 'Pick Released or Beta.'),
 };
 
 async function editApp(req, env, user, slug) {
@@ -715,7 +740,9 @@ async function editApp(req, env, user, slug) {
   for (const k of Object.keys(WIKI_CHECK)) {
     if (!(k in b)) continue;
     const v = WIKI_CHECK[k](b[k]);
-    if (locked.includes(k) && !same(v, before[k])) fail(403, 'The builder claimed this page. Only they can change the Built by box and the links.');
+    if (locked.includes(k) && !same(v, before[k])) fail(403, k === 'support_url' ? 'Only the builder can add a Support link. Claim the page first.'
+      : k === 'status' ? 'The builder claimed this page. Only they can change Released or Beta.'
+      : 'The builder claimed this page. Only they can change the Built by box and the links.');
     after[k] = v;
   }
   fixFixed(a, before, after);
@@ -1269,6 +1296,57 @@ async function appPage(req, env, user, slug) {
   return new Response(res.body, { status: 200, headers: h });
 }
 
+// ---------- clicks out (12/18) ----------
+// We count clicks from a page to the app's own links (GitHub, site, download) and the Support button.
+// That's all we can see: downloads, installs and forks happen on the builder's site, not here.
+// One count per visitor per app per link kind per day. The visitor key is a salted hash in the rate table (gone in 2 days), never the address.
+const CLICK_KINDS = ['out', 'support'];
+const dayNo = (t = now()) => Math.floor(t / DAY);
+async function countClick(req, env, slug) {
+  const b = await body(req);
+  const kind = CLICK_KINDS.includes(b.kind) ? b.kind : 'out';
+  const a = await env.DB.prepare('SELECT id, support_url FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
+  if (!a || (kind === 'support' && !a.support_url)) return json({ ok: true });
+  // no secret salt, no counting: an unsalted IPv4 hash could be reversed
+  if (!env.CLICK_SALT) return json({ ok: true });
+  const day = dayNo(), t = now();
+  const ip = ipOf(req);
+  const seenKey = 'clk:' + await sha256(`${env.CLICK_SALT}|${ip}|${a.id}|${kind}|${day}`);
+  const ipKey = 'clkip:' + await sha256(`${env.CLICK_SALT}|${ip}|${day}`);
+  // One batch = one transaction, so parallel clicks can't both pass the check.
+  // 1) mark "seen" only if not seen today and the address is under 60 today; 2) count only if 1) wrote a row; 3) the address tally, same rule.
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO rate (key, ts) SELECT ?1, ?3 WHERE NOT EXISTS (SELECT 1 FROM rate WHERE key = ?1)
+      AND (SELECT COUNT(*) FROM rate WHERE key = ?2) < 60`).bind(seenKey, ipKey, t),
+    env.DB.prepare(`INSERT INTO clicks (app_id, day, kind, n) SELECT ?, ?, ?, 1 WHERE changes() = 1
+      ON CONFLICT (app_id, day, kind) DO UPDATE SET n = n + 1`).bind(a.id, day, kind),
+    env.DB.prepare('INSERT INTO rate (key, ts) SELECT ?, ? WHERE changes() = 1').bind(ipKey, t),
+  ]);
+  return json({ ok: true });
+}
+// Counts for one page. Support-button clicks are shown to the builder (and the admin) only.
+async function clickCounts(env, appId, builderish) {
+  let r;
+  try {
+    r = await env.DB.prepare(
+    `SELECT COALESCE(SUM(CASE WHEN kind = 'out' AND day > ?2 THEN n END), 0) AS d30, COALESCE(SUM(CASE WHEN kind = 'out' THEN n END), 0) AS total,
+            COALESCE(SUM(CASE WHEN kind = 'support' AND day > ?2 THEN n END), 0) AS s30
+     FROM clicks WHERE app_id = ?1`).bind(appId, dayNo() - 30).first();
+  } catch (e) { console.error('clickCounts', e && e.message); r = { d30: 0, total: 0, s30: 0 }; }
+  return { d30: r.d30, total: r.total, ...(builderish ? { support_d30: r.s30 } : {}) };
+}
+// The "Most clicked" board: last 30 days or all time.
+async function topClicks(env, url) {
+  const all = url.searchParams.get('range') === 'all';
+  const since = all ? -1 : dayNo() - 30;
+  const { results } = await env.DB.prepare(
+    `SELECT a.slug, a.name, a.tagline, a.status, SUM(c.n) AS n
+     FROM clicks c JOIN apps a ON a.id = c.app_id
+     WHERE c.kind = 'out' AND c.day > ? AND a.hidden = 0 GROUP BY a.id ORDER BY n DESC, a.name ASC LIMIT 25`).bind(since).all();
+  const total = await env.DB.prepare(`SELECT COALESCE(SUM(c.n), 0) AS n FROM clicks c JOIN apps a ON a.id = c.app_id WHERE c.kind = 'out' AND c.day > ? AND a.hidden = 0`).bind(since).first('n');
+  return json({ range: all ? 'all' : '30', total, apps: results.map(r => ({ ...r, status: appStatus(r.status) })) }, 200, { 'cache-control': 'public, max-age=60' });
+}
+
 // ---------- daily upkeep (cron): small batch per run, so every app gets checked about once a week ----------
 async function linkAlive(url) {
   try {
@@ -1379,6 +1457,7 @@ async function route(req, env) {
   }
 
   if (p === '/api/apps' && m === 'GET') return listApps(env, user);
+  if (p === '/api/clicks/top' && m === 'GET') return topClicks(env, url);
   if (p === '/api/apps' && m === 'POST') return createApp(req, env, user);
   if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})$/))) {
     if (m === 'GET') { const d = await appDetail(env, user, mm[1]); return d ? json({ app: d }) : err(404, 'Not found.'); }
@@ -1392,6 +1471,7 @@ async function route(req, env) {
     if (what === 'comments') return addComment(req, env, user, slug);
     if (what === 'videos') return addVideo(req, env, user, slug);
   }
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/click$/)) && m === 'POST') return countClick(req, env, mm[1]);
   if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/revert$/)) && m === 'POST') return revert(req, env, user, mm[1]);
   if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/history$/)) && m === 'GET') return history(env, user, mm[1]);
   if ((mm = p.match(/^\/api\/comments\/(\d+)$/)) && m === 'DELETE') return deleteComment(env, user, Number(mm[1]));

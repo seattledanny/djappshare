@@ -10,8 +10,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/style.css">
-<script type="module" src="/js/submit.js"></script>
+<link rel="stylesheet" href="/style.css?v=20261218s">
+<script type="module" src="/js/submit.js?v=20261218s"></script>
 </head>
 <body>
 <header class="top"></header>
@@ -136,6 +136,15 @@
           <button class="tag" type="button" aria-pressed="false">Web</button>
           <button class="tag" type="button" aria-pressed="false">iOS</button>
         </div>
+      </div>
+
+      <div class="field">
+        <span class="flabel" id="l-status">Status</span>
+        <div class="picks one" role="radiogroup" aria-labelledby="l-status" id="status">
+          <button class="tag" type="button" role="radio" data-v="released" aria-checked="true">Released</button>
+          <button class="tag" type="button" role="radio" data-v="beta" aria-checked="false">Beta</button>
+        </div>
+        <span class="hint">Beta = a big work in progress. It gets an orange BETA badge. Once the builder claims the page, only they can change this.</span>
       </div>
 
       <div class="pair">

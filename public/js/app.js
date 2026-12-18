@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP } from './common.js';
-import { openEditor } from './edit.js';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge } from './common.js?v=20261218s';
+import { openEditor } from './edit.js?v=20261218s';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -9,7 +9,9 @@ const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w 
 const fmtDur = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
 const LINK_ICON = { site: ['globe', 'Site'], github: ['gh', 'GitHub'], instagram: ['ig', 'Instagram'] };
 
-const SECTION_KEYS = { basics: ['name'], shots: ['shots'], about: ['about'], links: ['website_url'], builder: ['builder_line'] };
+const SECTION_KEYS = { basics: ['name'], shots: ['shots'], about: ['about'], links: ['website_url', 'status'], builder: ['builder_line'], support: ['support_url'] };
+const SUPPORT_SITE = { 'buymeacoffee.com': 'Buy Me a Coffee', 'ko-fi.com': 'Ko-fi', 'github.com': 'GitHub Sponsors' };
+const num = n => Number(n || 0).toLocaleString('en-US');
 const isLocked = section => (a.locked || []).some(k => SECTION_KEYS[section].includes(k));
 const pageLocked = () => a.page_locked && !(state.me.user && state.me.user.mod) && !a.is_builder;   // the claimed builder can still edit
 function edBtn(section, label = 'Edit') {
@@ -21,10 +23,10 @@ function edBtn(section, label = 'Edit') {
 function primaryButton() {
   if (a.source === 'github' && a.download_url) {
     const isRelease = a.download_url.includes('/releases/');
-    return `<a class="btn primary big" href="${esc(safeUrl(a.download_url))}" rel="noopener nofollow" target="_blank">${isRelease ? 'Download on GitHub' : 'Get it on GitHub'} ↗</a>`;
+    return `<a class="btn primary big" data-out="out" href="${esc(safeUrl(a.download_url))}" rel="noopener nofollow" target="_blank">${isRelease ? 'Download on GitHub' : 'Get it on GitHub'} ↗</a>`;
   }
-  if (a.website_url) return `<a class="btn primary big" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">Visit site ↗</a>`;
-  return '<span class="btn big off" aria-disabled="true">Not out yet</span>';
+  if (a.website_url) return `<a class="btn primary big" data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">Visit site ↗</a>`;
+  return '';   // no public link: no button (a Beta shows its badge by the name)
 }
 
 function aboutHtml(text) {
@@ -47,7 +49,7 @@ function head() {
   for (const t of a.tags) badges.push(`<span class="tag static">${esc(t)}</span>`);
   const upd = a.source === 'github' ? (a.repo_updated || a.updated_at) : a.updated_at;
   const rel = a.release_tag ? ` · release ${esc(a.release_tag)}` : '';
-  const second = a.source === 'github' && a.website_url ? `<a class="btn big" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">Website ↗</a>` : '';
+  const second = a.source === 'github' && a.website_url ? `<a class="btn big" data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">Website ↗</a>` : '';
   return `
   <div class="crumbrow">
     <nav class="crumb"><a href="/">All apps</a> / <a href="/?cat=${encodeURIComponent(a.category)}">${esc(a.category)}</a></nav>
@@ -57,7 +59,7 @@ function head() {
   ${a.page_locked ? (a.is_builder ? '<p class="notice">A moderator locked this page from edits by others. You built this app, so you can still edit it.</p>' : '<p class="notice">A moderator locked this page from edits. Comments still work: leave one if something needs fixing.</p>') : ''}
   <div class="apphead" id="sec-head">
     <div>
-      <h1>${esc(a.name)}</h1>
+      <h1>${esc(a.name)}${betaBadge(a)}</h1>
       <p class="lede">${esc(a.tagline)}</p>
       <div class="badges">${badges.join('')}</div>
       <div class="updated">Last updated <b>${fmtDate(upd)}</b>${rel}<span class="sep" aria-hidden="true"></span>${edBtn('basics', 'Edit details')}</div>
@@ -155,7 +157,7 @@ function builtBy() {
     else if (u && u.github_login) btn = `<p class="ghost-note" style="margin:var(--s2) 0 0">You're signed in as ${esc(u.github_login)}. Only ${esc(b.login)} can claim this.</p>`;
     else if (state.me.github) btn = `<a class="btn" href="/api/auth/github?next=${encodeURIComponent(location.pathname)}"><svg viewBox="0 0 16 16"><use href="#gh"/></svg>Claim this app</a>`;
     else btn = '<p class="ghost-note" style="margin:var(--s2) 0 0">GitHub sign-in is coming soon.</p>';
-    claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Sign in with the GitHub account that owns the repo. Then the Built by box and the download link are yours alone, and your video is pinned.${btn}</div>`;
+    claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Sign in with the GitHub account that owns the repo. Then the Built by box and the download link are yours alone, your video is pinned, and you can add a Support link.${btn}</div>`;
   } else if (unclaimed && a.source === 'website') {
     claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Email <a href="mailto:${CONTACT}?subject=${encodeURIComponent('Claim ' + a.name + ' on DJ AppShare')}">${CONTACT}</a> from your app's domain and Danny will hand it over.</div>`;
   }
@@ -168,6 +170,7 @@ function builtBy() {
       <div class="who">${ph}<div><div class="nm">${esc(b.name || 'Unknown')}</div>${b.login && a.source === 'github' ? `<div style="font-size:13px;color:var(--ink-3)">@${esc(b.login)}</div>` : ''}</div></div>
       ${b.line ? `<p class="line">${esc(b.line)}</p>` : '<div style="height:var(--s3)"></div>'}
       ${links ? `<div class="links">${links}</div>` : ''}
+      ${support()}
     </section>
     <div class="credits">
       <p class="sharedby">Started by <b>${esc(a.shared_by)}</b> · ${fmtDate(a.created_at)}</p>
@@ -176,11 +179,23 @@ function builtBy() {
     ${claim}`;
 }
 
+// The builder's tip jar: a plain link out. Shown when set; the builder (or admin) sees an add/change control.
+function support() {
+  const mine = !(a.locked || []).includes('support_url') && !pageLocked() && !!state.me.user;
+  if (!a.support_url) return mine ? `<div class="support"><button class="linkbtn" type="button" data-edit="support"><svg><use href="#heart"/></svg>Add a Support link</button></div>` : '';
+  let site = '';
+  try { const h = new URL(a.support_url).hostname.replace(/^www\./, ''); site = SUPPORT_SITE[h] || h; } catch { }
+  return `<div class="support">
+      <a class="btn" data-out="support" href="${esc(safeUrl(a.support_url))}" rel="noopener nofollow" target="_blank"><svg><use href="#heart"/></svg>Support the builder ↗</a>
+      <p>On ${esc(site)}. Tips go straight to the builder. DJ AppShare never touches the money.${mine ? ' <button class="linkbtn" type="button" data-edit="support">Change</button>' : ''}</p>
+    </div>`;
+}
+
 function facts() {
-  const rows = [];
-  if (a.source === 'github') rows.push(['Source', `<a href="${esc(safeUrl(a.repo_url))}" rel="noopener nofollow" target="_blank">GitHub repo ↗</a>`]);
-  else rows.push(['Website', a.website_url ? `<a href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>` : 'Not public yet']);
-  if (a.website_url && a.source === 'github') rows.push(['Website', `<a href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>`]);
+  const rows = [['Status', a.status === 'beta' ? `${betaBadge(a)} <span class="dim">a big work in progress</span>` : 'Released']];
+  if (a.source === 'github') rows.push(['Source', `<a data-out="out" href="${esc(safeUrl(a.repo_url))}" rel="noopener nofollow" target="_blank">GitHub repo ↗</a>`]);
+  else rows.push(['Website', a.website_url ? `<a data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>` : 'No public link']);
+  if (a.website_url && a.source === 'github') rows.push(['Website', `<a data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>`]);
   if (a.source === 'github') {
     rows.push(['Stars', `<span class="mono">${a.stars ?? '—'}</span>`]);
     if (a.release_tag) rows.push(['Release', `${esc(a.release_tag)}${a.release_date ? ' · ' + fmtDate(a.release_date, true) : ''}`]);
@@ -192,9 +207,13 @@ function facts() {
   const price = a.pricing.filter(x => x !== 'Open source');
   rows.push(['Price', price.length ? esc(price.join(', ')) : (a.pricing.length ? 'Free' : 'Not set')]);
   rows.push(['Listed', fmtDate(a.created_at)]);
+  const c = a.clicks || {};
+  rows.push(['Clicks out', `<span class="mono">${num(c.d30)}</span> <span class="dim">last 30 days</span>${c.total > c.d30 ? ` <span class="dim">· ${num(c.total)} all time</span>` : ''}`]);
+  if (a.support_url && 'support_d30' in c) rows.push(['Support clicks', `<span class="mono">${num(c.support_d30)}</span> <span class="dim">last 30 days · only the builder sees this</span>`]);
   return `<div class="facts" id="sec-links" style="position:static">
-    <div class="factshead"><span>Details</span>${edBtn('links', 'Edit links')}</div>
+    <div class="factshead"><span>Details</span>${edBtn('links', 'Edit links + status')}</div>
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+    <p class="clicknote">Clicks out = taps from this page to the app's own links. Apps live on the builder's site or GitHub, so we can't see real downloads or forks. <a href="/popular">Most clicked</a></p>
     <hr>
     <div class="editlinks">
       <a class="linkbtn" href="/app/${a.slug}/history">Page history</a>
@@ -245,6 +264,14 @@ function wire() {
   };
   if (location.hash === '#report') openReport('app');
 
+  // count a click out (fire and forget; the link opens in a new tab either way)
+  const sendClick = e => {
+    const l = e.target.closest && e.target.closest('a[data-out]');
+    if (!l || (e.type === 'auxclick' && e.button !== 1)) return;
+    try { fetch(`/api/apps/${a.slug}/click`, { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: l.dataset.out }) }).catch(() => {}); } catch { }
+  };
+  if (!window.__clickWired) { window.__clickWired = true; document.addEventListener('click', sendClick); document.addEventListener('auxclick', sendClick); }
+
   document.addEventListener('click', async e => {
     const t = e.target;
     const th = t.closest('.thumbs button');
@@ -271,7 +298,7 @@ function wire() {
     if (ed) {
       if (!requireUser()) return;
       const section = ed.dataset.edit;
-      return openEditor(a, section, async () => { await refresh(); toast('Saved. Thanks for helping.'); const el = $(`#sec-${section === 'basics' ? 'head' : section}`); if (el) reveal(el); });
+      return openEditor(a, section, async () => { await refresh(); toast('Saved. Thanks for helping.'); const el = $(`#sec-${section === 'basics' ? 'head' : section === 'support' ? 'builder' : section}`); if (el) reveal(el); });
     }
     if (t.closest('#removeapp')) {
       if (!confirm(`Remove the ${a.name} page? This takes it off the wiki.`)) return;

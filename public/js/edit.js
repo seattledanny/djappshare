@@ -1,5 +1,5 @@
 // Wiki editor: one dialog, a form per page section. Saves only that section's fields.
-import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast } from './common.js';
+import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue } from './common.js?v=20261218s';
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
@@ -13,6 +13,13 @@ const picks = (id, all, on, label) => `<div class="picks" id="${id}" role="group
 const picked = id => $$(`#${id} .tag`).filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.textContent.trim());
 const val = id => $('#' + id).value.trim();
 const linkOf = (a, kind) => ((a.builder.links || []).find(l => l.kind === kind) || {}).url || '';
+
+// Released / Beta (one choice). Shared look with the share form.
+export const statusPick = (status, id) => `<div class="field"><span class="flabel" id="${id}-l">Status</span>
+  <div class="picks one" role="radiogroup" aria-labelledby="${id}-l" id="${id}">
+    <button class="tag" type="button" role="radio" data-v="released" aria-checked="${status !== 'beta'}">Released</button>
+    <button class="tag" type="button" role="radio" data-v="beta" aria-checked="${status === 'beta'}">Beta</button>
+  </div><span class="hint">Beta = a big work in progress. It gets an orange BETA badge.</span></div>`;
 
 const SECTIONS = {
   basics: a => ({
@@ -41,11 +48,12 @@ const SECTIONS = {
   }),
 
   links: a => ({
-    title: 'Edit links', example: 'Updated the download link…',
+    title: 'Edit links + status', example: 'Updated the download link, it\'s out of beta…',
     html: `
+      ${statusPick(a.status, 'e-status')}
       <div class="field"><label for="e-site">Website</label><input id="e-site" type="url" inputmode="url" placeholder="https://" value="${esc(a.website_url || '')}">
         <span class="hint">${a.source === 'github' ? 'Optional. The download button comes from the GitHub repo.' : 'This is where the Visit site button goes.'}</span></div>`,
-    collect: () => ({ website_url: val('e-site') }),
+    collect: () => ({ website_url: val('e-site'), status: radioValue($('#e-status')) || 'released' }),
   }),
 
   builder: a => ({
@@ -67,6 +75,16 @@ const SECTIONS = {
       if (a.source === 'website') out.builder_name = val('e-bname');
       return out;
     },
+  }),
+
+  support: a => ({
+    title: 'Support link', example: 'Added my Ko-fi…',
+    sub: 'Only the builder (or an admin) can change this. It shows as a Support button on the page.',
+    html: `
+      <div class="field"><label for="e-sup">Buy Me a Coffee, Ko-fi or GitHub Sponsors link <span class="hint">optional</span></label>
+        <input id="e-sup" type="url" inputmode="url" placeholder="https://ko-fi.com/yourname" value="${esc(a.support_url || '')}">
+        <span class="hint">Links only. Tips go straight to you on that site. DJ AppShare never handles money. Leave it empty to remove the button.</span></div>`,
+    collect: () => ({ support_url: val('e-sup') }),
   }),
 
   shots: a => {
@@ -126,7 +144,7 @@ function ensureBox() {
   box.addEventListener('keydown', e => { if (e.key === 'Escape') closeDialog(box); });
   $('#edcancel').onclick = () => closeDialog(box);
   box.addEventListener('click', e => {
-    const t = e.target.closest('.picks .tag');
+    const t = e.target.closest('.picks:not(.one) .tag');   // one-choice groups use wireRadio
     if (t) t.setAttribute('aria-pressed', String(t.getAttribute('aria-pressed') !== 'true'));
   });
   box.querySelector('form').onsubmit = async e => {
@@ -157,6 +175,7 @@ export function openEditor(a, section, done) {
   $('#edsum').value = '';
   $('#edsum').placeholder = sec.example || '';
   $('#ederr').textContent = '';
+  $$('#edbody .picks.one').forEach(g => wireRadio(g));
   if (sec.mount) sec.mount();
   openDialog(box);
 }
