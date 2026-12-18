@@ -11,7 +11,7 @@ const LINK_ICON = { site: ['globe', 'Site'], github: ['gh', 'GitHub'], instagram
 
 const SECTION_KEYS = { basics: ['name'], shots: ['shots'], about: ['about'], links: ['website_url'], builder: ['builder_line'] };
 const isLocked = section => (a.locked || []).some(k => SECTION_KEYS[section].includes(k));
-const pageLocked = () => a.page_locked && !(state.me.user && state.me.user.mod);
+const pageLocked = () => a.page_locked && !(state.me.user && state.me.user.mod) && !a.is_builder;   // the claimed builder can still edit
 function edBtn(section, label = 'Edit') {
   if (pageLocked()) return `<span class="lockchip" title="A moderator locked this page from edits."><svg><use href="#lock"/></svg>Locked</span>`;
   if (isLocked(section)) return `<span class="lockchip" title="The builder claimed this page. Only they can change this."><svg><use href="#lock"/></svg>Builder only</span>`;
@@ -54,7 +54,7 @@ function head() {
     <p class="wikibar"><span class="hide-s">Wiki page · ${a.last_edit ? `edited ${ago(a.last_edit.at)} by <b>${esc(a.last_edit.who)}</b>` : `started ${fmtDate(a.created_at, true)} by <b>${esc(a.shared_by)}</b>`}</span><a href="/app/${a.slug}/history"><svg><use href="#clock"/></svg>History${a.edits ? ` <span class="mono">${a.edits}</span>` : ''}</a></p>
   </div>
   ${a.hidden ? '<p class="notice warn">Hidden from the list (reports or removed). Only moderators see this.</p>' : ''}
-  ${a.page_locked ? '<p class="notice">A moderator locked this page from edits. Comments still work: leave one if something needs fixing.</p>' : ''}
+  ${a.page_locked ? (a.is_builder ? '<p class="notice">A moderator locked this page from edits by others. You built this app, so you can still edit it.</p>' : '<p class="notice">A moderator locked this page from edits. Comments still work: leave one if something needs fixing.</p>') : ''}
   <div class="apphead" id="sec-head">
     <div>
       <h1>${esc(a.name)}</h1>

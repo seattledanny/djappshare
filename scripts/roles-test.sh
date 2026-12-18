@@ -15,6 +15,9 @@ uid() { as boss GET "/api/admin/users?q=$1" | python3 -c "import json,sys;print(
 rev() { curl -s "$B/api/apps/$1/history" | python3 -c "import json,sys;print(json.load(sys.stdin)['revisions'][0]['id'])"; }
 appid() { as boss GET "/api/admin/apps?q=$1" | python3 -c "import json,sys;print([a['id'] for a in json.load(sys.stdin)['apps'] if a['slug']==sys.argv[1]][0])" "$1"; }
 
+# local D1 only (the dev server's database)
+sqlx() { "$(dirname "$0")/../node_modules/.bin/wrangler" d1 execute "${DB_NAME:-app-sharing}" --local --cwd "$(dirname "$0")/.." -y --command "$1" >/dev/null 2>&1; }
+sqlq() { "$(dirname "$0")/../node_modules/.bin/wrangler" d1 execute "${DB_NAME:-app-sharing}" --local --cwd "$(dirname "$0")/.." -y --json --command "$1" 2>/dev/null | python3 -c "import json,sys;print(json.load(sys.stdin)[0]['results'][0]['v'])"; }
 for u in boss mod1 user1 user2; do signin $u; done
 echo "Step 1 of 9: locked out unless moderator"
 [ "$(code user1 /admin)" = 404 ] && ok "user gets 404 at /admin" || bad "/admin user" "$(code user1 /admin)"
@@ -45,6 +48,17 @@ r=$(as user1 POST /api/apps/cratescrape/videos '{"url":"https://youtu.be/abc123"
 r=$(as user1 POST /api/apps/cratescrape/comments '{"body":"comments still work"}'); echo "$r" | grep -q '"ok":true' && ok "comments still work on locked page" || bad "locked comment" "$r"
 r=$(curl -s "$B/api/apps/cratescrape" | python3 -c "import json,sys;print(json.load(sys.stdin)['app']['page_locked'])"); [ "$r" = True ] && ok "page shows page_locked" || bad "page_locked" "$r"
 r=$(as mod1 PUT /api/apps/cratescrape "{\"tagline\":\"Mod fixed this line\",\"base_rev\":$(rev cratescrape)}"); echo "$r" | grep -q '"ok":true' && ok "moderator can still edit a locked page" || bad "mod edit locked" "$r"
+# 12/18 Danny: the page's claimed builder can still edit a locked page (others can't)
+OLDCLAIM=$(sqlq "SELECT COALESCE(claimed_by, 'NULL') AS v FROM apps WHERE id = $CS")
+[ -n "$OLDCLAIM" ] || { echo "FAILED: can't read the local DB (claimed_by)"; exit 1; }
+sqlx "UPDATE apps SET claimed_by = $U2 WHERE id = $CS"
+r=$(as user2 PUT /api/apps/cratescrape "{\"tagline\":\"Builder fixed their own line\",\"base_rev\":$(rev cratescrape)}"); echo "$r" | grep -q '"ok":true' && ok "claimed builder can edit their locked page" || bad "builder edit locked" "$r"
+r=$(as user2 POST /api/apps/cratescrape/videos '{"url":"https://youtu.be/builder01"}'); echo "$r" | grep -q '"ok":true' && ok "claimed builder can add a walkthrough on their locked page" || bad "builder video locked" "$r"
+r=$(as user2 GET /api/apps/cratescrape | python3 -c "import json,sys;a=json.load(sys.stdin)['app'];print(a['page_locked'],a['is_builder'])"); [ "$r" = "True True" ] && ok "builder sees page_locked + is_builder (Edit stays on)" || bad "builder flags" "$r"
+r=$(as user1 PUT /api/apps/cratescrape "{\"tagline\":\"vandal again\",\"base_rev\":$(rev cratescrape)}"); echo "$r" | grep -q 'locked this page' && ok "others still blocked while the builder edits" || bad "others locked" "$r"
+r=$(as user2 DELETE /api/apps/cratescrape); echo "$r" | grep -q 'locked this page' && ok "lock still stops removing the page (edits only)" || bad "builder remove locked" "$r"
+sqlx "UPDATE apps SET claimed_by = $OLDCLAIM WHERE id = $CS"
+[ "$(sqlq "SELECT COALESCE(claimed_by, 'NULL') AS v FROM apps WHERE id = $CS")" = "$OLDCLAIM" ] || bad "restore claimed_by" "$OLDCLAIM"
 r=$(as mod1 POST /api/admin/act "{\"type\":\"app\",\"id\":$CS,\"action\":\"unlock\"}"); r=$(as user1 PUT /api/apps/cratescrape "{\"tagline\":\"Vandal line\",\"base_rev\":$(rev cratescrape)}"); echo "$r" | grep -q '"ok":true' && ok "unlocked: user can edit again" || bad "unlock edit" "$r"
 
 echo "Step 4 of 9: revert (logged when a moderator does it)"
@@ -86,6 +100,18 @@ r=$(as boss POST /api/admin/user "{\"id\":$U1,\"action\":\"ban\",\"reason\":\"ad
 r=$(as boss POST /api/admin/user "{\"id\":$U1,\"action\":\"unban\"}"); echo "$r" | grep -q ok && ok "admin lifts own ban" || bad "admin unban" "$r"
 echo "Step 8 of 9: remove a moderator"
 r=$(as boss POST /api/admin/user "{\"id\":$M1,\"action\":\"remove_mod\"}"); r=$(as mod1 GET /api/admin/summary); echo "$r" | grep -q 'Moderators only' && ok "removed mod loses access" || bad "remove_mod" "$r"
+
+echo "Step 8b: report alert emails (local: ALERT_EMAIL=alerts@example.com, nothing really sent)"
+sqlx "DELETE FROM rate WHERE key = 'report-alert'"
+signin rep1; signin rep2; signin rep3; signin rep4
+alerts() { sqlq "SELECT COUNT(*) AS v FROM rate WHERE key = 'report-alert'"; }
+r=$(as rep1 POST /api/report '{"type":"app","slug":"cratescrape","reason":"broken"}'); [ "$(alerts)" = 1 ] && ok "a new report sends one alert" || bad "alert 1" "$r $(alerts)"
+r=$(as rep1 POST /api/report '{"type":"app","slug":"cratescrape","reason":"spam"}'); [ "$(alerts)" = 1 ] && ok "same person, same page again: no second alert" || bad "alert dup" "$(alerts)"
+sqlx "INSERT INTO rate (key, ts) SELECT 'report-alert', strftime('%s','now') FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 18) SELECT x FROM c)"
+r=$(as rep2 POST /api/report '{"type":"app","slug":"cratescrape","reason":"spam"}'); [ "$(alerts)" = 20 ] && ok "20th alert of the day still sent" || bad "alert 20" "$(alerts)"
+r=$(as rep3 POST /api/report '{"type":"app","slug":"cratescrape","reason":"spam"}'); [ "$(alerts)" = 21 ] && ok "21st report: one 'more waiting' note" || bad "alert more" "$(alerts)"
+r=$(as rep4 POST /api/report '{"type":"app","slug":"cratescrape","reason":"malware"}'); echo "$r" | grep -q '"ok":true' && [ "$(alerts)" = 21 ] && ok "after that: report still saved, no more email" || bad "alert flood" "$r $(alerts)"
+sqlx "DELETE FROM rate WHERE key = 'report-alert'"
 
 echo "Step 9 of 9: the log (apex redirect: node scripts/apex-test.mjs)"
 r=$(as boss GET /api/admin/log | python3 -c "import json,sys;print(','.join(sorted(set(l['action'] for l in json.load(sys.stdin)['log']))))")

@@ -602,6 +602,8 @@ function lockedKeys(a) {
   // website_url: for website apps it IS the download link; on GitHub apps it sits next to Download
   return ['builder_name', 'builder_line', 'builder_links', 'website_url'];
 }
+// A moderator's page lock stops everyone except moderators and the page's claimed builder (Danny, 12/18).
+const lockFree = (user, a) => !!user && (user.mod || (!!a.claimed_by && user.id === a.claimed_by));
 const isBuilderOf = (user, a) => !!user && (user.admin || (!!a.claimed_by && user.id === a.claimed_by));
 const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
 const changedKeys = (before, after) => WIKI_KEYS.filter(k => !same(before[k], after[k]));
@@ -651,7 +653,7 @@ async function saveState(env, user, a, baseRev, before, after, summary, revertOf
   const linkChanged = keys.includes('website_url');
   // newest version is still baseRev AND (page not locked OR a moderator is saving): a lock set mid-edit wins
   const GUARD = '(SELECT COALESCE(MAX(id), 0) FROM revisions WHERE app_id = ?) = ? AND ((SELECT locked FROM apps WHERE id = ?) = 0 OR ? = 1)';
-  const G = [a.id, baseRev, a.id, user.mod ? 1 : 0];
+  const G = [a.id, baseRev, a.id, lockFree(user, a) ? 1 : 0];
   const stmts = [env.DB.prepare(`UPDATE apps SET name=?, tagline=?, about=?, category=?, tags=?, pricing=?, platforms=?, shots=?, website_url=?, download_url=?,
       builder_name=?, builder_line=?, builder_links=?, link_status=?, link_fails=?, updated_at=? WHERE id=? AND ${GUARD}`).bind(
     after.name, after.tagline, after.about, after.category, JSON.stringify(after.tags), JSON.stringify(after.pricing), JSON.stringify(after.platforms), JSON.stringify(after.shots),
@@ -666,8 +668,8 @@ async function saveState(env, user, a, baseRev, before, after, summary, revertOf
   stmts.push(env.DB.prepare(`INSERT INTO revisions (app_id, user_id, summary, fields, data, revert_of, created_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${GUARD}`)
     .bind(a.id, user.id, summary || autoSummary(keys), JSON.stringify(keys), JSON.stringify(after), revertOf, now(), ...G));
   const res = await env.DB.batch(stmts);
-  if (!res[0].meta.changes) fail(409, (await env.DB.prepare('SELECT locked FROM apps WHERE id = ?').bind(a.id).first('locked')) && !user.mod ? LOCKED : STALE);
-  if (a.locked && user.mod) await logStmt(env, user, 'edit_locked', 'app', a.id, `${a.name}: ${summary || autoSummary(keys)}`).run();
+  if (!res[0].meta.changes) fail(409, (await env.DB.prepare('SELECT locked FROM apps WHERE id = ?').bind(a.id).first('locked')) && !lockFree(user, a) ? LOCKED : STALE);
+  if (a.locked && lockFree(user, a)) await logStmt(env, user, 'edit_locked', 'app', a.id, `${a.name}: ${summary || autoSummary(keys)}`).run();   // mods + the builder
   return keys;
 }
 
@@ -728,7 +730,7 @@ async function editApp(req, env, user, slug) {
 async function startEdit(req, env, user, slug) {
   let a = await getAppRow(env, slug);
   if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
-  if (a.locked && !user.mod) fail(403, LOCKED);
+  if (a.locked && !lockFree(user, a)) fail(403, LOCKED);
   await spamBrake(env, user, 'edit');
   const b = await body(req);
   await ensureBase(env, a, await wikiState(env, a)); // no-op once a page has history
@@ -886,7 +888,7 @@ async function addVideo(req, env, user, slug) {
   if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
   const a = await env.DB.prepare('SELECT * FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
   if (!a) fail(404, 'Not found.');
-  if (a.locked && !user.mod) fail(403, LOCKED);
+  if (a.locked && !lockFree(user, a)) fail(403, LOCKED);
   await spamBrake(env, user, 'video');
   const b = await body(req);
   const url = httpUrl(b.url, { required: true });
@@ -909,7 +911,7 @@ async function addVideo(req, env, user, slug) {
     stmts.push(env.DB.prepare('UPDATE videos SET pinned = 0 WHERE app_id = ? AND id != ?').bind(a.id, id));
     stmts.push(env.DB.prepare('UPDATE videos SET pinned = 1, hidden = 0 WHERE id = ?').bind(id));
   } else stmts.push(env.DB.prepare('UPDATE videos SET hidden = 0 WHERE id = ?').bind(id));
-  if (a.locked && user.mod) stmts.push(logStmt(env, user, 'edit_locked', 'app', a.id, `${a.name}: added a walkthrough`));
+  if (a.locked && lockFree(user, a)) stmts.push(logStmt(env, user, 'edit_locked', 'app', a.id, `${a.name}: added a walkthrough`));
   await videoBatch(env, user, a, before, stmts, pinned ? 'Pinned the builder\'s walkthrough' : 'Added a walkthrough', ids => [...ids, id], !!pinned);
   return json({ ok: true, pinned: !!pinned }, 201);
 }
@@ -923,7 +925,7 @@ async function deleteVideo(env, user, id) {
   if (!v) fail(404, 'Not found.');
   const a = await env.DB.prepare('SELECT * FROM apps WHERE id = ?').bind(v.app_id).first();
   if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
-  if (a.locked && !user.mod) fail(403, LOCKED);
+  if (a.locked && !lockFree(user, a)) fail(403, LOCKED);
   if (v.pinned && !isBuilderOf(user, a)) fail(403, 'Only the builder can take off their pinned video.');
   await spamBrake(env, user, 'edit');
   const before = await wikiState(env, a);
@@ -966,7 +968,8 @@ async function report(req, env, user) {
   const table = { app: 'apps', comment: 'comments', video: 'videos' }[type];
   if (!(await env.DB.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).bind(id).first())) fail(404, 'Not found.');
   await rateLimit(env, 'report:' + user.id, 15, DAY, 'That\'s a lot of reports for one day. A moderator will look at them.');
-  await env.DB.prepare('INSERT OR IGNORE INTO reports (target_type, target_id, user_id, reason, created_at) VALUES (?,?,?,?,?)').bind(type, id, user.id, reason, now()).run();
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO reports (target_type, target_id, user_id, reason, created_at) VALUES (?,?,?,?,?)').bind(type, id, user.id, reason, now()).run();
+  if (ins.meta.changes) await reportAlert(env, user, type, id, reason);   // a repeat report by the same person sends nothing
   // Only accounts older than 3 days (or admins) count toward the auto-hide.
   const n = await env.DB.prepare('SELECT COUNT(*) n FROM reports r JOIN users u ON u.id = r.user_id WHERE r.target_type = ? AND r.target_id = ? AND u.created_at < ? AND u.banned_at IS NULL').bind(type, id, now() - 3 * DAY).first('n');
   if (n >= HIDE_AT || user.mod) {
@@ -977,6 +980,40 @@ async function report(req, env, user) {
     }
   }
   return json({ ok: true });
+}
+
+// Email Danny about each new report (Danny, 12/18). ALERT_EMAIL (a var in the private wrangler.jsonc) = where; empty = off.
+// Flood guard: at most ALERT_CAP emails a day, then one "more waiting" note, then nothing until the day rolls over.
+// The slot is taken in one statement (two reports at once can't both get the last one) and handed back if the send fails.
+// Never fails or slows the report itself for long (send gives up after 5 s).
+const ALERT_CAP = 20;
+async function reportAlert(env, user, type, id, reason) {
+  if (!env.EMAIL || !env.ALERT_EMAIL) return;
+  let slot = null;
+  try {
+    const since = now() - DAY;
+    slot = await env.DB.prepare(`INSERT INTO rate (key, ts) SELECT 'report-alert', ? WHERE (SELECT COUNT(*) FROM rate WHERE key = 'report-alert' AND ts > ?) <= ?
+      RETURNING rowid AS rid, (SELECT COUNT(*) FROM rate WHERE key = 'report-alert' AND ts > ?) AS n`).bind(now(), since, ALERT_CAP, since).first();
+    if (!slot) return;   // over the cap: the "more waiting" note already went out
+    const admin = `${env.SITE_URL}/admin`, from = { email: env.ALERT_FROM || env.FROM_EMAIL, name: 'DJ AppShare' };
+    let msg;
+    if (slot.n > ALERT_CAP) {
+      msg = { to: env.ALERT_EMAIL, from, subject: 'DJ AppShare: more reports waiting',
+        text: `That's ${ALERT_CAP} report emails today, so the rest won't be emailed until tomorrow.\n\nSee them all: ${admin}` };
+    } else {
+      const app = await env.DB.prepare(type === 'app' ? 'SELECT name, slug FROM apps WHERE id = ?'
+        : `SELECT a.name, a.slug FROM apps a JOIN ${type === 'comment' ? 'comments' : 'videos'} x ON x.app_id = a.id WHERE x.id = ?`).bind(id).first();
+      const what = { app: 'the page', comment: 'a comment', video: 'a walkthrough video' }[type];
+      const appName = clean(app && app.name, 60) || 'an app';
+      msg = { to: env.ALERT_EMAIL, from, subject: `DJ AppShare report: ${appName} (${reason})`,
+        text: [`App: ${appName}${app ? ` (${env.SITE_URL}/app/${app.slug})` : ''}`, `Reported: ${what}`, `Reason: ${reason}`,
+          `By: ${clean(user.name || user.github_login, 60) || 'someone'}`, '', `Review it: ${admin}`].join('\n') };
+    }
+    await Promise.race([env.EMAIL.send(msg), new Promise((_, no) => setTimeout(() => no(new Error('send timed out')), 5000))]);
+  } catch (e) {
+    console.error('report alert failed', e && e.message);
+    if (slot) await env.DB.prepare('DELETE FROM rate WHERE rowid = ?').bind(slot.rid).run().catch(() => {});   // a failed send doesn't use up the day
+  }
 }
 
 // ---------- uploads (website apps' screenshots) ----------

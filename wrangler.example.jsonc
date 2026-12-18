@@ -29,7 +29,9 @@
   "vars": {
     "SITE_URL": "https://www.djappshare.org",
     "APEX_HOST": "djappshare.org",
-    "FROM_EMAIL": "signin@djappshare.org"
+    "FROM_EMAIL": "signin@djappshare.org",
+    // new-report alert emails go here ("" = off); max 20 a day, then one "more waiting" note
+    "ALERT_EMAIL": ""
   },
   "observability": { "enabled": true }
 }
