@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App — DJ AppShare</title>
+<meta name="description" content="">
+<meta property="og:title" content="">
+<meta property="og:description" content="">
+<meta property="og:image" content="">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/js/theme.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css">
+<script id="data" type="application/json"></script>
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<header class="top"></header>
+<main class="wrap" id="main"></main>
+<footer class="foot"></footer>
+
+<div class="scrim" id="report" hidden>
+  <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="rt" novalidate>
+    <h2 id="rt">Report this page</h2>
+    <p id="rtext">What's wrong? Three reports hide it until a moderator looks at it.</p>
+    <div class="radios">
+      <label><input type="radio" name="r" value="spam" checked> Spam or an ad</label>
+      <label><input type="radio" name="r" value="broken"> Link is broken or unsafe</label>
+      <label><input type="radio" name="r" value="malware"> Looks like malware</label>
+      <label><input type="radio" name="r" value="other"> Something else</label>
+    </div>
+    <p class="formerr" id="rerr"></p>
+    <div class="row">
+      <button class="btn" type="button" id="rcancel">Cancel</button>
+      <button class="btn primary" type="submit">Send report</button>
+    </div>
+  </form>
+</div>
+</body>
+</html>

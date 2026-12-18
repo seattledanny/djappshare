@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DJ AppShare — the DJ app wiki</title>
+<meta name="description" content="The DJ app wiki. A public list of tools made by working DJs that anyone can add to and fix. Each one links to the builder's own site or GitHub.">
+<meta property="og:title" content="DJ AppShare — the DJ app wiki">
+<meta property="og:description" content="A public list of tools made by working DJs. Anyone can add an app or fix a page.">
+<meta name="theme-color" content="#f6f5f1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/js/theme.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/js/home.js"></script>
+</head>
+<body>
+<header class="top"></header>
+
+<main class="wrap">
+  <section class="intro">
+    <h1>The DJ app wiki.</h1>
+    <p>A public list of tools made by working DJs: library and prep, controllers, lights, business and CRM. Anyone can add an app or fix a page. Each one links to the builder's own site or GitHub.</p>
+  </section>
+
+  <div class="mfilters">
+    <form class="search" role="search" id="msearch">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>
+      <input aria-label="Search apps" type="search" placeholder="Search apps, tags, builders" autocomplete="off">
+    </form>
+    <div class="scroller" id="mcats"></div>
+    <div class="scroller" id="mtags"></div>
+  </div>
+
+  <div class="layout">
+    <aside class="side" aria-label="Filters">
+      <h2>Category</h2>
+      <ul class="cats" id="cats"></ul>
+      <h2>Tags</h2>
+      <div class="tags" id="tags"></div>
+    </aside>
+
+    <section aria-labelledby="appsh">
+      <h2 class="sr" id="appsh">Apps</h2>
+      <div class="listhead">
+        <div class="active-filters"><span class="count" id="count" aria-live="polite">Loading…</span></div>
+        <div class="seg" role="group" aria-label="Sort">
+          <button type="button" data-sort="top" aria-pressed="true">Top</button>
+          <button type="button" data-sort="new" aria-pressed="false">New</button>
+        </div>
+      </div>
+      <ul class="apps" id="apps"></ul>
+      <div class="more" id="more" hidden><button class="btn" type="button">Show more</button></div>
+    </section>
+  </div>
+</main>
+
+<footer class="foot"></footer>
+</body>
+</html>

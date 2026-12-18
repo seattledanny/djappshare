@@ -1,0 +1,3 @@
+ALTER TABLE apps ADD COLUMN builder_github_id INTEGER;
+CREATE TABLE IF NOT EXISTS rate (key TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS rate_key ON rate(key, ts);

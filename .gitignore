@@ -1,0 +1,12 @@
+node_modules
+.wrangler
+.dev.vars
+.DS_Store
+# real config has account + database ids: copy wrangler.example.jsonc
+wrangler.jsonc
+# private run books and review notes (kept on the maintainer's machine only)
+GO-LIVE.sh
+PUSH-READY.md
+ASK-DANNY.md
+REVIEW-*.md
+scripts/impeccable.sh

@@ -1,0 +1,35 @@
+// DJ AppShare. Copy to wrangler.jsonc and fill in your own ids + domain (wrangler.jsonc is git-ignored).
+// Admin emails / GitHub ids and GitHub OAuth keys are Worker SECRETS, never vars (see .dev.vars.example).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "djappshare",
+  "account_id": "YOUR_CLOUDFLARE_ACCOUNT_ID",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // www is the site; the bare domain 301s to www (handled in src/worker.js)
+  "routes": [
+    { "pattern": "www.djappshare.org", "custom_domain": true },
+    { "pattern": "djappshare.org", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/*", "/app/*", "/img/*", "/admin", "/admin/*", "/admin.html"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "app-sharing", "database_id": "YOUR_D1_DATABASE_ID" }
+  ],
+  "r2_buckets": [{ "binding": "SHOTS", "bucket_name": "app-sharing-shots" }],
+  "send_email": [{ "name": "EMAIL" }],
+  "triggers": { "crons": ["17 16 * * *"] },
+  "vars": {
+    "SITE_URL": "https://www.djappshare.org",
+    "APEX_HOST": "djappshare.org",
+    "FROM_EMAIL": "signin@djappshare.org"
+  },
+  "observability": { "enabled": true }
+}

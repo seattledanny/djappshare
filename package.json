@@ -1,0 +1,17 @@
+{
+  "name": "djappshare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "node --check src/worker.js",
+    "test:api": "bash scripts/api-test.sh",
+    "test:roles": "bash scripts/roles-test.sh",
+    "test:apex": "node scripts/apex-test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  },
+  "license": "MIT",
+  "description": "DJ AppShare: a public wiki of apps DJs build."
+}

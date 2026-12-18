@@ -1,0 +1,140 @@
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state } from './common.js';
+
+const PAGE = 20;
+const PLATFORMS = ['Mac', 'Windows', 'Web', 'iOS'];
+const PRICING = ['Free', 'Paid', 'Open source'];
+let apps = [], categories = [];
+const qs = new URLSearchParams(location.search);
+const f = { cat: qs.get('cat') || '', tags: new Set(qs.getAll('tag')), q: qs.get('q') || '', sort: qs.get('sort') === 'new' ? 'new' : 'top', shown: PAGE };
+
+const chipsOf = a => [...a.platforms, ...a.pricing, ...a.tags];
+
+function matches(a) {
+  if (f.cat && a.category !== f.cat) return false;
+  const chips = chipsOf(a).map(x => x.toLowerCase());
+  for (const t of f.tags) if (!chips.includes(t.toLowerCase())) return false;
+  if (f.q) {
+    const hay = [a.name, a.tagline, a.category, a.builder.name, a.builder.login, ...chipsOf(a)].join(' ').toLowerCase();
+    if (!f.q.toLowerCase().split(/\s+/).filter(Boolean).every(w => hay.includes(w))) return false;
+  }
+  return true;
+}
+
+function outLink(a) {
+  if (a.source === 'github' && a.repo_url) return `<a class="out" href="${esc(safeUrl(a.repo_url))}" rel="noopener nofollow" target="_blank">GitHub ↗</a>`;
+  if (a.website_url) return `<a class="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>`;
+  return '<span class="soon">Not out yet</span>';
+}
+
+function row(a, i) {
+  const shot = a.shots[0]
+    ? `<a class="shot" href="/app/${a.slug}" tabindex="-1" aria-hidden="true"><img src="${esc(safeUrl(a.shots[0]))}" alt="" loading="${i < 4 ? 'eager' : 'lazy'}" decoding="async"></a>`
+    : `<a class="shot none" href="/app/${a.slug}" tabindex="-1" aria-hidden="true">no screenshot</a>`;
+  const chips = chipsOf(a);
+  return `<li class="app" data-slug="${a.slug}">
+    <div class="vote">
+      <button class="up" type="button" aria-pressed="${a.voted}" aria-label="Vote up ${esc(a.name)}">${UP}</button>
+      <span class="n">${a.votes}</span>
+    </div>
+    ${shot}
+    <div class="body">
+      <h3><a href="/app/${a.slug}">${esc(a.name)}</a></h3>
+      <p class="desc">${esc(a.tagline)}</p>
+      <div class="meta">
+        <span class="cat">${esc(a.category)}</span>${chips.map((t, i) => `<span class="tag static${i > 2 ? ' hide-m' : ''}">${esc(t)}</span>`).join('')}
+      </div>
+      <div class="byline">
+        ${a.builder.name ? `<span>by ${esc(a.builder.name)}</span>` : ''}<a href="/app/${a.slug}#comments">${plural(a.comments, 'comment')}</a>${outLink(a)}
+      </div>
+    </div>
+  </li>`;
+}
+
+function syncUrl() {
+  const p = new URLSearchParams();
+  if (f.cat) p.set('cat', f.cat);
+  for (const t of f.tags) p.append('tag', t);
+  if (f.q) p.set('q', f.q);
+  if (f.sort === 'new') p.set('sort', 'new');
+  history.replaceState(null, '', '/' + (p.toString() ? '?' + p : ''));
+}
+
+function renderFilters() {
+  const count = c => apps.filter(a => !c || a.category === c).length;
+  $('#cats').innerHTML = ['', ...categories].map(c =>
+    `<li><a href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : 'All'} <span>${count(c)}</span></a></li>`).join('');
+  $('#mcats').innerHTML = ['', ...categories].filter(c => !c || count(c)).map(c =>
+    `<a class="chip" href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : `All ${apps.length}`}</a>`).join('');
+  const freq = {};
+  for (const a of apps) for (const t of a.tags) freq[t] = (freq[t] || 0) + 1;
+  const extra = Object.keys(freq).sort((x, y) => freq[y] - freq[x] || x.localeCompare(y)).slice(0, 8);
+  const all = [...PLATFORMS, ...extra, ...PRICING];
+  for (const t of f.tags) if (!all.includes(t)) all.push(t);
+  const html = all.map(t => `<button class="tag" type="button" data-tag="${esc(t)}" aria-pressed="${f.tags.has(t)}">${esc(t)}</button>`).join('');
+  $('#tags').innerHTML = html;
+  $('#mtags').innerHTML = html;
+}
+
+function render(animate = true) {
+  let list = apps.filter(matches);
+  list.sort(f.sort === 'new' ? (a, b) => b.created_at - a.created_at : (a, b) => b.votes - a.votes || b.created_at - a.created_at);
+  const bits = [f.cat || 'all categories'];
+  if (f.tags.size) bits.push([...f.tags].join(' + '));
+  if (f.q) bits.push(`“${f.q}”`);
+  $('#count').textContent = `${plural(list.length, 'app')} · ${bits.join(' · ')}`;
+  const ul = $('#apps');
+  if (!list.length) {
+    ul.innerHTML = `<li class="empty">${apps.length ? 'Nothing matches. <button class="linkbtn" type="button" id="clear">Clear filters</button>' : 'No apps yet.'}</li>`;
+    $('#clear')?.addEventListener('click', () => { f.cat = ''; f.tags.clear(); f.q = ''; $$('input[type=search]').forEach(i => i.value = ''); update(); });
+  } else {
+    ul.innerHTML = list.slice(0, f.shown).map(row).join('');
+    if (animate) stagger($$('.app', ul));
+  }
+  $('#more').hidden = list.length <= f.shown;
+}
+
+function update(animate = true) { f.shown = PAGE; syncUrl(); renderFilters(); render(animate); }
+
+function wire() {
+  document.addEventListener('click', async e => {
+    const cat = e.target.closest('[data-cat]');
+    if (cat) { e.preventDefault(); f.cat = cat.dataset.cat; update(); return; }
+    const tag = e.target.closest('button[data-tag]');
+    if (tag) { const t = tag.dataset.tag; f.tags.has(t) ? f.tags.delete(t) : f.tags.add(t); update(); return; }
+    const sort = e.target.closest('[data-sort]');
+    if (sort) { f.sort = sort.dataset.sort; $$('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b === sort))); syncUrl(); render(); return; }
+    const up = e.target.closest('.app .up');
+    if (up) {
+      if (!requireUser()) return;
+      const li = up.closest('.app'), a = apps.find(x => x.slug === li.dataset.slug), n = li.querySelector('.n');
+      const was = a.voted;
+      a.voted = !was; a.votes += was ? -1 : 1;
+      up.setAttribute('aria-pressed', String(a.voted)); n.textContent = a.votes; bump(up, n);
+      try { const r = await api(`/api/apps/${a.slug}/vote`, { method: 'POST' }); a.voted = r.voted; a.votes = r.votes; up.setAttribute('aria-pressed', String(r.voted)); n.textContent = r.votes; }
+      catch (x) { a.voted = was; a.votes += was ? 1 : -1; up.setAttribute('aria-pressed', String(was)); n.textContent = a.votes; toast(x.message); }
+    }
+  });
+  $('#more button').onclick = () => { const before = $$('.app').length; f.shown += PAGE; render(false); stagger($$('.app').slice(before)); };
+  let t;
+  const onSearch = v => { clearTimeout(t); t = setTimeout(() => { f.q = v.trim(); f.shown = PAGE; syncUrl(); render(); }, 160); };
+  for (const form of [$('#topsearch'), $('#msearch')].filter(Boolean)) {
+    const inp = form.querySelector('input');
+    inp.value = f.q;
+    inp.addEventListener('input', () => { $$('#topsearch input, #msearch input').forEach(i => { if (i !== inp) i.value = inp.value; }); onSearch(inp.value); });
+    form.addEventListener('submit', e => { e.preventDefault(); onSearch(inp.value); });
+  }
+  $$('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.sort === f.sort)));
+}
+
+(async () => {
+  const mePromise = boot();
+  try {
+    const data = await api('/api/apps');
+    apps = data.apps; categories = data.categories;
+  } catch { $('#count').textContent = 'Couldn\'t load apps. Refresh to try again.'; }
+  await mePromise;
+  wire();
+  update();
+  document.addEventListener('named', () => { });
+  void state;
+})();

@@ -1,0 +1,1382 @@
+// DJ AppShare — Cloudflare Worker (API + app pages + weekly link check)
+// Static pages live in ./public (Workers static assets). D1 = DB, R2 = SHOTS, Email = EMAIL.
+
+const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
+const PRICING = ['Free', 'Paid', 'Open source'];
+const PLATFORMS = ['Mac', 'Windows', 'Web', 'iOS'];
+const REPORT_REASONS = ['spam', 'broken', 'malware', 'other'];
+const HIDE_AT = 3;
+const DAY = 86400;
+const SESSION_DAYS = 30;
+const SHOT_HOSTS = ['raw.githubusercontent.com', 'github.com', 'user-images.githubusercontent.com', 'camo.githubusercontent.com', 'avatars.githubusercontent.com'];
+
+const now = () => Math.floor(Date.now() / 1000);
+
+// ---------- small helpers ----------
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+const err = (status, message) => json({ error: message }, status);
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+const fail = (status, message) => { throw new HttpError(status, message); };
+
+async function sha256(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function randomToken(bytes = 32) {
+  const a = crypto.getRandomValues(new Uint8Array(bytes));
+  return [...a].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function cookie(req, name) {
+  const raw = req.headers.get('cookie') || '';
+  for (const part of raw.split(/;\s*/)) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i) === name) { try { return decodeURIComponent(part.slice(i + 1)); } catch { return null; } }
+  }
+  return null;
+}
+const setCookie = (name, value, maxAge) => `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+function safeNext(n) {
+  if (typeof n !== 'string' || n.length > 300 || !n.startsWith('/') || /[\s\\\u0000-\u001f\u007f]/.test(n)) return '/';
+  try {
+    const u = new URL(n, 'https://djappshare.invalid');
+    return u.origin === 'https://djappshare.invalid' ? u.pathname + u.search + u.hash : '/';
+  } catch { return '/'; }
+}
+const arr = s => { try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
+
+function httpUrl(s, { required = false } = {}) {
+  s = clean(s, 500);
+  if (!s) { if (required) fail(400, 'A link is required.'); return null; }
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+  let u;
+  try { u = new URL(s); } catch { fail(400, 'That link doesn\'t look right.'); }
+  if (!['http:', 'https:'].includes(u.protocol) || !u.hostname.includes('.')) fail(400, 'That link doesn\'t look right.');
+  return u.toString();
+}
+
+function slugify(name) {
+  return name.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'app';
+}
+
+async function body(req) {
+  const ct = req.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) fail(415, 'Send JSON.');
+  let b;
+  try { b = await req.json(); } catch { fail(400, 'Bad JSON.'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) fail(400, 'Bad JSON.');
+  return b;
+}
+
+// ---------- rate limit (D1 counter) ----------
+async function rateLimit(env, key, max, windowSec, msg = 'Slow down a little and try again soon.') {
+  const n = await env.DB.prepare('SELECT COUNT(*) n FROM rate WHERE key = ? AND ts > ?').bind(key, now() - windowSec).first('n');
+  if (n >= max) fail(429, msg);
+  await env.DB.prepare('INSERT INTO rate (key, ts) VALUES (?, ?)').bind(key, now()).run();
+}
+const ipOf = req => req.headers.get('cf-connecting-ip') || 'local';
+
+// ---------- auth ----------
+async function currentUser(req, env) {
+  const tok = cookie(req, 'as_s');
+  if (!tok) return null;
+  const row = await env.DB.prepare(
+    'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+  ).bind(await sha256(tok), now()).first();
+  if (!row) return null;
+  row.admin = isAdmin(row, env);
+  row.mod = row.admin || row.role === 'moderator';   // moderators: reports, hide, delete comments, lock, revert, ban
+  row.banned = !!row.banned_at;
+  return row;
+}
+// Roles (12/18): 'admin' (Danny only: set in the DB, or by the ADMIN_EMAILS / ADMIN_GITHUB_IDS secrets),
+// 'moderator' (only the admin adds or removes them), 'user'. No API can make anyone an admin.
+function isAdmin(u, env) {
+  if (!u) return false;
+  if (u.is_admin || u.role === 'admin') return true;
+  const emails = (env.ADMIN_EMAILS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
+  const ids = (env.ADMIN_GITHUB_IDS || '').split(',').map(s => Number(s.trim())).filter(Boolean);
+  return !!((u.email && emails.includes(u.email.toLowerCase())) || (u.github_id && ids.includes(Number(u.github_id))));
+}
+// hidden (1) pages: moderators see them; removed (2) pages: the admin only
+const canSeeHidden = (u, a) => !a.hidden || (a.hidden === 2 ? !!(u && u.admin) : !!(u && u.mod));
+const needUser = u => { if (!u) fail(401, 'Sign in first.'); return u; };
+const publicName = u => u ? (u.name || u.github_login || 'someone') : 'someone';
+
+async function startSession(env, userId) {
+  const tok = randomToken();
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+    .bind(await sha256(tok), userId, now() + SESSION_DAYS * DAY).run();
+  return setCookie('as_s', tok, SESSION_DAYS * DAY);
+}
+
+const githubEnabled = env => !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
+
+async function emailSignIn(req, env) {
+  const b = await body(req);
+  const email = clean(b.email, 200).toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'That email doesn\'t look right.');
+  const ip = req.headers.get('cf-connecting-ip') || '';
+  const hourAgo = now() - 3600;
+  const byEmail = await env.DB.prepare('SELECT COUNT(*) n FROM login_tokens WHERE email = ? AND created_at > ?').bind(email, hourAgo).first('n');
+  const byIp = await env.DB.prepare('SELECT COUNT(*) n FROM login_tokens WHERE ip = ? AND created_at > ?').bind(ip, hourAgo).first('n');
+  if (byEmail >= 3 || byIp >= 10) fail(429, 'Too many sign-in emails. Try again in an hour.');
+  const tok = randomToken();
+  await env.DB.prepare('INSERT INTO login_tokens (token_hash, email, ip, next, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(tok), email, ip, safeNext(b.next), now() + 15 * 60, now()).run();
+  const link = `${env.SITE_URL}/api/auth/verify?t=${tok}`;
+  if (env.DEV_LINKS === '1' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.SITE_URL)) return json({ ok: true, dev: link }); // local dev only
+  if (!env.EMAIL) fail(503, 'Email sign-in is down. Try GitHub.');
+  try { await env.EMAIL.send({
+    to: email,
+    from: { email: env.FROM_EMAIL, name: 'DJ AppShare' },
+    subject: 'Your DJ AppShare sign-in link',
+    text: `Tap this link to sign in to DJ AppShare:\n\n${link}\n\nIt works once and runs out in 15 minutes. If you didn't ask for it, ignore this email.`,
+    html: `<div style="font-family:system-ui,sans-serif;font-size:16px;line-height:1.5;color:#17160f">
+<p>Tap the button to sign in to DJ AppShare.</p>
+<p><a href="${link}" style="display:inline-block;background:#c2381a;color:#fff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Sign in</a></p>
+<p style="font-size:14px;color:#4a4840">It works once and runs out in 15 minutes. If you didn't ask for it, ignore this email.</p></div>`,
+  }); } catch (e) {
+    console.error('email send failed', e && e.message);
+    await env.DB.prepare('DELETE FROM login_tokens WHERE token_hash = ?').bind(await sha256(tok)).run();
+    fail(502, 'Couldn\'t send the email. Try again in a minute.');
+  }
+  return json({ ok: true });
+}
+
+// GET shows a confirm button (mail scanners prefetch links; a POST keeps the one-time link safe).
+function verifyPage(req) {
+  const t = new URL(req.url).searchParams.get('t') || '';
+  const safe = t.replace(/[^a-f0-9]/g, '').slice(0, 64);
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in — DJ AppShare</title><script src="/js/theme.js"></script><link rel="stylesheet" href="/style.css"></head>
+<body><main class="wrap"><div class="scrim" style="position:static;min-height:80vh"><form class="dialog" method="post" action="/api/auth/verify">
+<h2>Sign in</h2><p>One tap and you're in.</p><input type="hidden" name="t" value="${safe}">
+<button class="btn primary big" style="width:100%" type="submit">Sign in to DJ AppShare</button></form></div></main></body></html>`,
+    { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
+async function verifyPost(req, env) {
+  const form = await req.formData();
+  const tok = String(form.get('t') || '');
+  const h = await sha256(tok);
+  const row = await env.DB.prepare('SELECT * FROM login_tokens WHERE token_hash = ?').bind(h).first();
+  if (!row || row.used || row.expires_at < now()) {
+    return new Response(null, { status: 303, headers: { location: '/?signin=expired' } });
+  }
+  const claimed = await env.DB.prepare('UPDATE login_tokens SET used = 1 WHERE token_hash = ? AND used = 0').bind(h).run();
+  if (!claimed.meta.changes) return new Response(null, { status: 303, headers: { location: '/?signin=expired' } });
+  let user = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(row.email).first();
+  if (!user) {
+    user = await env.DB.prepare('INSERT INTO users (email, created_at) VALUES (?, ?) RETURNING *').bind(row.email, now()).first();
+  }
+  const c = await startSession(env, user.id);
+  return new Response(null, { status: 303, headers: { location: safeNext(row.next), 'set-cookie': c } });
+}
+
+async function githubStart(req, env) {
+  if (!githubEnabled(env)) return new Response(null, { status: 303, headers: { location: '/?signin=nogithub' } });
+  await rateLimit(env, 'ghstart:' + ipOf(req), 20, 3600);
+  const state = randomToken(16);
+  const next = safeNext(new URL(req.url).searchParams.get('next'));
+  await env.DB.prepare('INSERT INTO oauth_states (state, next, expires_at) VALUES (?, ?, ?)').bind(state, next, now() + 600).run();
+  const u = new URL('https://github.com/login/oauth/authorize');
+  u.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
+  u.searchParams.set('redirect_uri', `${env.SITE_URL}/api/auth/github/callback`);
+  u.searchParams.set('state', state);
+  u.searchParams.set('allow_signup', 'true');
+  return new Response(null, { status: 302, headers: { location: u.toString(), 'set-cookie': setCookie('as_st', state, 600) } });
+}
+
+async function githubCallback(req, env) {
+  const url = new URL(req.url);
+  const state = url.searchParams.get('state') || '';
+  const code = url.searchParams.get('code') || '';
+  const back = loc => new Response(null, { status: 303, headers: { location: loc, 'set-cookie': setCookie('as_st', '', 0) } });
+  if (!githubEnabled(env) || !code || !state || cookie(req, 'as_st') !== state) return back('/?signin=failed');
+  const st = await env.DB.prepare('DELETE FROM oauth_states WHERE state = ? AND expires_at > ? RETURNING next').bind(state, now()).first();
+  if (!st) return back('/?signin=failed');
+  const tr = await fetch('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'djappshare' },
+    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code, redirect_uri: `${env.SITE_URL}/api/auth/github/callback` }),
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => null);
+  if (!tr) return back('/?signin=failed');
+  const tj = await tr.json().catch(() => ({}));
+  if (!tj.access_token) return back('/?signin=failed');
+  const ur = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${tj.access_token}`, 'user-agent': 'djappshare', accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(10000) }).catch(() => null);
+  if (!ur || !ur.ok) return back('/?signin=failed');
+  const gh = await ur.json();
+  let user = await env.DB.prepare('SELECT * FROM users WHERE github_id = ?').bind(gh.id).first();
+  if (user) {
+    await env.DB.prepare('UPDATE users SET github_login = ?, avatar_url = ? WHERE id = ?').bind(gh.login, gh.avatar_url, user.id).run();
+  } else {
+    // Already signed in by email? Attach GitHub to that account (lets email users claim apps).
+    const current = await currentUser(req, env);
+    if (current && !current.github_id) {
+      await env.DB.prepare('UPDATE users SET github_id = ?, github_login = ?, avatar_url = ? WHERE id = ?').bind(gh.id, gh.login, gh.avatar_url, current.id).run();
+      user = current;
+    } else {
+      user = await env.DB.prepare('INSERT INTO users (github_id, github_login, name, avatar_url, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *')
+        .bind(gh.id, gh.login, gh.login, gh.avatar_url, now()).first();
+    }
+  }
+  const c = await startSession(env, user.id);
+  const h = new Headers({ location: safeNext(st.next) });
+  h.append('set-cookie', c);
+  h.append('set-cookie', setCookie('as_st', '', 0));
+  return new Response(null, { status: 303, headers: h });
+}
+
+async function logout(req, env) {
+  const tok = cookie(req, 'as_s');
+  if (tok) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(tok)).run();
+  return json({ ok: true }, 200, { 'set-cookie': setCookie('as_s', '', 0) });
+}
+
+async function setName(req, env, user) {
+  needUser(user);
+  const b = await body(req);
+  const name = clean(b.name, 30);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{1,29}$/.test(name)) fail(400, 'Use 2 to 30 letters, numbers, dots, dashes or spaces.');
+  await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.id).run();
+  return json({ ok: true, name });
+}
+
+const meJson = (u, env) => ({
+  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, needs_name: !u.name && !u.github_login } : null,
+  github: githubEnabled(env),
+});
+
+// ---------- GitHub auto-fill ----------
+function parseRepo(input) {
+  const s = clean(input, 300).replace(/\.git(?=$|[/?#])/, '');
+  let m = s.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})/i);
+  if (!m) m = s.match(/^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/);
+  if (!m || /^\.+$/.test(m[2])) fail(400, 'Paste a link like github.com/owner/repo.');
+  return { owner: m[1], name: m[2] };
+}
+
+function ghHeaders(env, accept = 'application/vnd.github+json') {
+  const h = { 'user-agent': 'djappshare (www.djappshare.org)', accept, 'x-github-api-version': '2022-11-28' };
+  if (env.GITHUB_TOKEN) h.authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  else if (githubEnabled(env)) h.authorization = 'Basic ' + btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`);
+  return h;
+}
+async function gh(env, path) {
+  let r;
+  try { r = await fetch('https://api.github.com' + path, { headers: ghHeaders(env), signal: AbortSignal.timeout(10000) }); }
+  catch { fail(502, 'GitHub didn\'t answer. Try again.'); }
+  if (r.status === 404) return null;
+  if (r.status === 403 || r.status === 429) fail(503, 'GitHub is busy. Try again in a few minutes.');
+  if (!r.ok) fail(502, 'GitHub didn\'t answer. Try again.');
+  return r.json();
+}
+
+function b64utf8(b64) {
+  const bin = atob(String(b64).replace(/\s/g, ''));
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function readmeImages(md, owner, name, branch, dir) {
+  const found = [];
+  const add = raw => {
+    let src = raw.trim().replace(/^<|>$/g, '');
+    if (!src || src.startsWith('data:')) return;
+    try {
+      let u;
+      if (/^https?:\/\//i.test(src)) u = new URL(src);
+      else {
+        const root = `https://raw.githubusercontent.com/${owner}/${name}/${branch}/`;
+        u = new URL(src.replace(/^\/+/, ''), src.startsWith('/') || !dir ? root : `${root}${dir}/`);
+      }
+      // github.com/o/r/blob/branch/path -> raw
+      const bm = u.hostname === 'github.com' && u.pathname.match(/^\/([^/]+)\/([^/]+)\/(?:blob|raw)\/(.+)$/);
+      if (bm) u = new URL(`https://raw.githubusercontent.com/${bm[1]}/${bm[2]}/${bm[3]}`);
+      const href = u.toString();
+      if (u.protocol !== 'https:') return;
+      if (!SHOT_HOSTS.includes(u.hostname)) return;
+      if (/shields\.io|badge|travis-ci|codecov|\.svg(\?|$)/i.test(href)) return;
+      if (u.hostname === 'github.com' && !u.pathname.startsWith('/user-attachments/')) return;
+      if (!found.includes(href)) found.push(href);
+    } catch { /* skip */ }
+  };
+  for (const m of md.matchAll(/!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)/g)) add(m[1]);
+  for (const m of md.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
+  return found.slice(0, 6);
+}
+
+function readmeText(md, repoName) {
+  let s = md
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1')
+    .replace(/^\s*[*+]\s+/gm, '- ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  const lines = s.split('\n').map(l => l.trim());
+  const out = [];
+  let skippedTitle = false;
+  for (const l of lines) {
+    const h = l.match(/^#{1,6}\s+(.*)$/);
+    if (h) {
+      if (!skippedTitle && out.join('').trim() === '') { skippedTitle = true; continue; }
+      out.push('', h[1].trim(), '');
+      continue;
+    }
+    if (/^\s*(=+|-{3,}|\|.*\|)\s*$/.test(l)) continue;
+    out.push(l);
+  }
+  let text = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (repoName && text.toLowerCase().startsWith(repoName.toLowerCase() + '\n')) text = text.slice(repoName.length).trim();
+  if (text.length > 1500) {
+    const cut = text.lastIndexOf('\n\n', 1500);
+    text = text.slice(0, cut > 400 ? cut : 1500).trim();
+  }
+  return text;
+}
+
+async function githubInfo(env, input, { light = false } = {}) {
+  const { owner, name } = parseRepo(input);
+  const repo = await gh(env, `/repos/${owner}/${name}`);
+  if (!repo) fail(404, 'Can\'t find that repo. Is it public?');
+  if (repo.private) fail(400, 'That repo is private. Only public repos can be shared.');
+  const full = repo.full_name;
+  const [readme, release, ownerInfo] = await Promise.all([
+    light ? null : gh(env, `/repos/${full}/readme`).catch(() => null),
+    gh(env, `/repos/${full}/releases/latest`).catch(() => null),
+    light ? null : gh(env, `/users/${repo.owner.login}`).catch(() => null),
+  ]);
+  let about = '', shots = [];
+  if (readme && readme.content) {
+    const md = b64utf8(readme.content);
+    const dir = (readme.path || '').split('/').slice(0, -1).join('/');
+    shots = readmeImages(md, repo.owner.login, repo.name, repo.default_branch || 'HEAD', dir);
+    about = readmeText(md, repo.name);
+    const desc = (repo.description || '').trim();
+    if (desc && about.toLowerCase().startsWith(desc.toLowerCase())) about = about.slice(desc.length).replace(/^[\s.:-]+/, '');
+  }
+  const lic = repo.license && repo.license.spdx_id && repo.license.spdx_id !== 'NOASSERTION' ? repo.license.spdx_id : (repo.license ? repo.license.name : null);
+  const links = [];
+  if (ownerInfo && ownerInfo.blog) { try { links.push({ kind: 'site', url: httpUrl(ownerInfo.blog) }); } catch { } }
+  links.push({ kind: 'github', url: `https://github.com/${repo.owner.login}` });
+  return {
+    repo: full,
+    repo_url: repo.html_url,
+    name: repo.name,
+    tagline: clean(repo.description, 120),
+    website: repo.homepage ? (() => { try { return httpUrl(repo.homepage); } catch { return null; } })() : null,
+    about,
+    stars: repo.stargazers_count,
+    release_tag: release ? clean(release.tag_name, 40) : null,
+    release_date: release ? release.published_at : null,
+    release_url: release ? release.html_url : null,
+    license: lic,
+    updated: repo.pushed_at,
+    archived: !!repo.archived,
+    shots,
+    builder: {
+      login: repo.owner.login,
+      id: repo.owner.id,
+      name: clean((ownerInfo && ownerInfo.name) || repo.owner.login, 60),
+      avatar: repo.owner.avatar_url,
+      line: clean(ownerInfo && ownerInfo.bio, 160),
+      type: repo.owner.type,
+      links,
+    },
+  };
+}
+
+// ---------- apps ----------
+function appJson(a, extra = {}) {
+  return {
+    slug: a.slug, name: a.name, tagline: a.tagline, about: a.about, source: a.source,
+    repo: a.repo, repo_url: a.repo ? `https://github.com/${a.repo}` : null,
+    website_url: a.website_url, download_url: a.download_url,
+    stars: a.stars, release_tag: a.release_tag, release_date: a.release_date, license: a.license, repo_updated: a.repo_updated,
+    category: a.category, tags: arr(a.tags), pricing: arr(a.pricing), platforms: arr(a.platforms), shots: arr(a.shots),
+    builder: { name: a.builder_name, login: a.builder_login, avatar: a.builder_avatar, line: a.builder_line, links: arr(a.builder_links) },
+    claimed: !!a.claimed_by, shared_by: a.shared_name || 'someone',
+    votes: a.votes, comments: a.comment_count, link_status: a.link_status, hidden: a.hidden, page_locked: !!a.locked,
+    created_at: a.created_at, updated_at: a.updated_at,
+    ...extra,
+  };
+}
+
+const APP_SELECT = `SELECT a.*, COALESCE(u.name, u.github_login) AS shared_name FROM apps a LEFT JOIN users u ON u.id = a.shared_by`;
+
+async function listApps(env, user) {
+  const { results } = await env.DB.prepare(`${APP_SELECT} WHERE a.hidden = 0 ORDER BY a.votes DESC, a.created_at DESC LIMIT 1000`).all();
+  let voted = new Set();
+  if (user) {
+    const v = await env.DB.prepare('SELECT app_id FROM votes WHERE user_id = ?').bind(user.id).all();
+    voted = new Set(v.results.map(r => r.app_id));
+  }
+  return json({ apps: results.map(a => appJson(a, { voted: voted.has(a.id) })), categories: CATEGORIES });
+}
+
+async function getAppRow(env, slug) {
+  return env.DB.prepare(`${APP_SELECT} WHERE a.slug = ?`).bind(slug).first();
+}
+
+async function appDetail(env, user, slug) {
+  const a = await getAppRow(env, slug);
+  if (!a || !canSeeHidden(user, a)) return null;
+  const voted = user ? !!(await env.DB.prepare('SELECT 1 FROM votes WHERE app_id = ? AND user_id = ?').bind(a.id, user.id).first()) : false;
+  const cm = await env.DB.prepare(
+    `SELECT c.id, c.parent_id, c.body, c.created_at, c.user_id, COALESCE(u.name, u.github_login) AS who
+     FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.app_id = ? AND c.hidden = 0 ORDER BY c.created_at ASC LIMIT 500`
+  ).bind(a.id).all();
+  const vd = await env.DB.prepare(
+    `SELECT v.id, v.url, v.provider, v.title, v.thumb, v.duration, v.pinned, v.created_at, v.added_by, COALESCE(u.name, u.github_login) AS who
+     FROM videos v LEFT JOIN users u ON u.id = v.added_by WHERE v.app_id = ? AND v.hidden = 0 ORDER BY v.pinned DESC, v.created_at ASC`
+  ).bind(a.id).all();
+  const comments = cm.results.map(c => ({ id: c.id, parent_id: c.parent_id, body: c.body, created_at: c.created_at, who: c.who || 'someone', builder: !!a.claimed_by && c.user_id === a.claimed_by, mine: !!user && user.id === c.user_id }));
+  const canClaim = !a.claimed_by && a.source === 'github' && !!a.builder_login;
+  const isOwner = !!user && !!user.github_id && !!a.builder_github_id && Number(user.github_id) === Number(a.builder_github_id);
+  const builderish = isBuilderOf(user, a);
+  // wiki: anyone signed in can remove a walkthrough; the builder's pinned one is builder-only
+  const videos = vd.results.map(({ added_by, ...v }) => ({ ...v, removable: !!user && (!v.pinned || builderish) }));
+  const wiki = await wikiInfo(env, a);
+  return appJson(a, {
+    voted, comments_list: comments, videos, can_remove: await canRemove(env, user, a), can_claim: canClaim, is_owner: isOwner,
+    is_builder: !!user && user.id === a.claimed_by, locked: builderish ? [] : lockedKeys(a), ...wiki,
+  });
+}
+
+async function wikiInfo(env, a) {
+  const [list, top] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT r.user_id, COALESCE(u.name, u.github_login) AS who, COUNT(*) AS n, MIN(r.created_at) AS first
+       FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ? AND r.user_id != ? GROUP BY r.user_id ORDER BY first ASC LIMIT 20`
+    ).bind(a.id, a.shared_by),
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM revisions WHERE app_id = ?1) AS total,
+              (SELECT COUNT(DISTINCT user_id) FROM revisions WHERE app_id = ?1 AND user_id != ?2) AS people,
+              r.id, r.created_at, COALESCE(u.name, u.github_login) AS who
+       FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ?1 ORDER BY r.id DESC LIMIT 1`
+    ).bind(a.id, a.shared_by),
+  ]);
+  const t = top.results[0];
+  const total = t ? t.total : 0;
+  return {
+    rev: t ? t.id : 0, edits: Math.max(0, total - 1),
+    last_edit: t && total > 1 ? { who: t.who || 'someone', at: t.created_at } : null,
+    contributors: list.results.map(r => ({ who: r.who || 'someone', n: r.n })),
+    contributors_total: t ? t.people : 0,
+  };
+}
+
+// Removing a page: admins, the builder once claimed, or the starter while nobody else has edited it.
+async function canRemove(env, user, a) {
+  if (!user) return false;
+  if (user.admin) return true;
+  if (a.claimed_by) return user.id === a.claimed_by;
+  if (user.id !== a.shared_by) return false;
+  return !(await env.DB.prepare('SELECT 1 FROM revisions WHERE app_id = ? AND user_id != ? LIMIT 1').bind(a.id, a.shared_by).first());
+}
+
+async function countSince(env, sql, userId, since) {
+  return env.DB.prepare(sql).bind(userId, since).first('n');
+}
+async function spamBrake(env, user, kind) {
+  if (user.mod) return;
+  const fresh = now() - user.created_at < 7 * DAY;
+  const limits = { app: fresh ? 3 : 10, comment: fresh ? 10 : 50, video: fresh ? 3 : 10, upload: fresh ? 12 : 40, edit: fresh ? 20 : 200 };
+  const sql = {
+    edit: 'SELECT COUNT(*) n FROM revisions WHERE user_id = ? AND created_at > ?',
+    app: 'SELECT COUNT(*) n FROM apps WHERE shared_by = ? AND created_at > ?',
+    comment: 'SELECT COUNT(*) n FROM comments WHERE user_id = ? AND created_at > ?',
+    video: 'SELECT COUNT(*) n FROM videos WHERE added_by = ? AND created_at > ?',
+    upload: 'SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ?',
+  }[kind];
+  const n = await countSince(env, sql, user.id, now() - DAY);
+  if (n >= limits[kind]) fail(429, fresh ? 'New accounts can only post a few times a day. Try again tomorrow.' : 'That\'s the limit for today. Try again tomorrow.');
+}
+
+function pickList(v, allowed, label, required) {
+  const out = [...new Set((Array.isArray(v) ? v : []).filter(x => allowed.includes(x)))];
+  if (required && !out.length) fail(400, `Pick at least one: ${label}.`);
+  return out;
+}
+function tagList(v) {
+  const out = [];
+  for (const t of (Array.isArray(v) ? v : [])) {
+    const c = clean(t, 24).replace(/[<>"]/g, '');
+    if (c && !out.some(x => x.toLowerCase() === c.toLowerCase())) out.push(c);
+  }
+  return out.slice(0, 5);
+}
+function shotList(v) {
+  const out = [];
+  for (const s of (Array.isArray(v) ? v : [])) {
+    const str = String(s || '');
+    if (/^\/img\/[a-f0-9]{32}\.(png|jpg|webp)$/.test(str)) { out.push(str); continue; }
+    try {
+      const u = new URL(str);
+      if (u.protocol === 'https:' && SHOT_HOSTS.includes(u.hostname)) out.push(u.toString());
+    } catch { }
+  }
+  return [...new Set(out)].slice(0, 4);
+}
+
+// Builds the stored fields for a new page. For GitHub apps the repo facts are read from GitHub (never trusted from the client).
+async function appFields(env, b) {
+  const source = b.source === 'github' ? 'github' : 'website';
+  const f = {
+    name: WIKI_CHECK.name(b.name), tagline: WIKI_CHECK.tagline(b.tagline), about: WIKI_CHECK.about(b.about),
+    category: WIKI_CHECK.category(b.category), tags: tagList(b.tags), pricing: WIKI_CHECK.pricing(b.pricing),
+    platforms: WIKI_CHECK.platforms(b.platforms), shots: shotList(b.shots), website_url: httpUrl(b.website_url), source,
+  };
+  if (source === 'github') {
+    const info = await githubInfo(env, b.repo);
+    Object.assign(f, {
+      repo: info.repo, stars: info.stars, release_tag: info.release_tag, release_date: info.release_date, license: info.license, repo_updated: info.updated,
+      download_url: info.release_url || info.repo_url,
+      builder_name: info.builder.name, builder_login: info.builder.login, builder_avatar: info.builder.avatar,
+      builder_line: info.builder.line, builder_links: info.builder.links, builder_github_id: info.builder.id,
+    });
+  } else {
+    if (!f.website_url) fail(400, 'Add the website link.');
+    f.download_url = f.website_url;
+    f.builder_name = clean(b.builder_name, 60) || null;
+  }
+  return f;
+}
+
+async function createApp(req, env, user) {
+  needUser(user);
+  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  await spamBrake(env, user, 'app');
+  const b = await body(req);
+  if (b.source === 'github') {
+    const { owner, name } = parseRepo(b.repo);
+    const dupe = await env.DB.prepare('SELECT slug FROM apps WHERE lower(repo) = lower(?)').bind(`${owner}/${name}`).first();
+    if (dupe) return json({ error: 'That repo is already shared.', slug: dupe.slug }, 409);
+  }
+  const f = await appFields(env, b);
+  if (f.source === 'github') {
+    const dupe = await env.DB.prepare('SELECT slug FROM apps WHERE lower(repo) = lower(?)').bind(f.repo).first();
+    if (dupe) return json({ error: 'That repo is already shared.', slug: dupe.slug }, 409);
+  }
+  if (f.source === 'website') {
+    const norm = u => u.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');
+    const { results: same } = await env.DB.prepare("SELECT slug, website_url FROM apps WHERE source = 'website' AND website_url LIKE ?").bind('%' + norm(f.website_url).split('/')[0] + '%').all();
+    const dupe = same.find(r => r.website_url && norm(r.website_url) === norm(f.website_url));
+    if (dupe) return json({ error: 'That app is already shared.', slug: dupe.slug }, 409);
+    if (!f.builder_name) f.builder_name = publicName(user);
+  }
+  let slug = slugify(f.name);
+  if (await env.DB.prepare('SELECT 1 FROM apps WHERE slug = ?').bind(slug).first()) slug = `${slug}-${randomToken(3)}`;
+  // A GitHub sign-in that owns the repo is the builder: claim right away.
+  // Website apps are never auto-claimed (builders email Danny).
+  const claimed = f.source === 'github' && user.github_id && f.builder_github_id && Number(user.github_id) === Number(f.builder_github_id) ? user.id : null;
+  const t = now();
+  const row = await env.DB.prepare(`INSERT INTO apps (slug, name, tagline, about, source, repo, website_url, download_url, stars, release_tag, release_date, license, repo_updated,
+      category, tags, pricing, platforms, shots, builder_name, builder_login, builder_avatar, builder_line, builder_links, claimed_by, shared_by, created_at, updated_at, builder_github_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(
+    slug, f.name, f.tagline, f.about, f.source, f.repo || null, f.website_url, f.download_url, f.stars ?? null, f.release_tag || null, f.release_date || null, f.license || null, f.repo_updated || null,
+    f.category, JSON.stringify(f.tags), JSON.stringify(f.pricing), JSON.stringify(f.platforms), JSON.stringify(f.shots),
+    f.builder_name || null, f.builder_login || null, f.builder_avatar || null, f.builder_line || null, JSON.stringify(f.builder_links || []), claimed, user.id, t, t, f.builder_github_id || null
+  ).first();
+  const a = await env.DB.prepare('SELECT * FROM apps WHERE id = ?').bind(row.id).first();
+  await ensureBase(env, a, await wikiState(env, a));
+  return json({ ok: true, slug }, 201);
+}
+
+// ---------- wiki: open edits, history, restore ----------
+// The editable state of a page. Every edit stores the full state after it, so any version can be restored.
+const WIKI_KEYS = ['name', 'tagline', 'about', 'category', 'tags', 'pricing', 'platforms', 'shots', 'website_url', 'builder_name', 'builder_line', 'builder_links', 'videos'];
+const KEY_WORD = { name: 'name', tagline: 'one-liner', about: 'about', category: 'category', tags: 'tags', pricing: 'price', platforms: 'platforms', shots: 'screenshots', website_url: 'website link', builder_name: 'Built by', builder_line: 'Built by', builder_links: 'Built by', videos: 'walkthroughs' };
+
+// After the builder claims a page, the Built by box and the download link are theirs alone.
+function lockedKeys(a) {
+  if (!a.claimed_by) return [];
+  // website_url: for website apps it IS the download link; on GitHub apps it sits next to Download
+  return ['builder_name', 'builder_line', 'builder_links', 'website_url'];
+}
+const isBuilderOf = (user, a) => !!user && (user.admin || (!!a.claimed_by && user.id === a.claimed_by));
+const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
+const changedKeys = (before, after) => WIKI_KEYS.filter(k => !same(before[k], after[k]));
+
+async function restorableVideoIds(env, appId) {
+  const { results } = await env.DB.prepare('SELECT id, hidden FROM videos WHERE app_id = ? AND pinned = 0 AND hidden IN (0, 3) ORDER BY id').bind(appId).all();
+  return results;
+}
+async function wikiState(env, a) {
+  const vids = await restorableVideoIds(env, a.id);
+  return {
+    name: a.name, tagline: a.tagline, about: a.about || '', category: a.category,
+    tags: arr(a.tags), pricing: arr(a.pricing), platforms: arr(a.platforms), shots: arr(a.shots),
+    website_url: a.website_url || null, builder_name: a.builder_name || null, builder_line: a.builder_line || null,
+    builder_links: arr(a.builder_links), videos: vids.filter(v => v.hidden === 0).map(v => v.id),
+  };
+}
+async function latestRev(env, appId) {
+  return (await env.DB.prepare('SELECT MAX(id) m FROM revisions WHERE app_id = ?').bind(appId).first('m')) || 0;
+}
+// Pages made before the wiki get their first state saved as "Started the page" before the first change.
+async function ensureBase(env, a, state) {
+  await env.DB.prepare(`INSERT INTO revisions (app_id, user_id, summary, fields, data, created_at)
+      SELECT ?1, ?2, 'Started the page', '[]', ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM revisions WHERE app_id = ?1)`)
+    .bind(a.id, a.shared_by, JSON.stringify(state), a.created_at).run();
+}
+const revInsert = (env, a, user, summary, keys, state, revertOf) => env.DB.prepare(
+  'INSERT INTO revisions (app_id, user_id, summary, fields, data, revert_of, created_at) VALUES (?,?,?,?,?,?,?)'
+).bind(a.id, user.id, summary, JSON.stringify(keys), JSON.stringify(state), revertOf, now());
+const autoSummary = keys => 'Edited ' + [...new Set(keys.map(k => KEY_WORD[k]))].join(', ');
+
+const STALE = 'Someone just edited this page. Copy anything you typed, reload to see their change, then try again.';
+// The edit must be based on the newest version. Returns that version id.
+async function checkBase(env, a, b) {
+  const latest = await latestRev(env, a.id);
+  if (!Number.isInteger(b.base_rev) || b.base_rev !== latest) fail(409, STALE);
+  return latest;
+}
+
+// Writes a new state: app fields, walkthrough visibility, and the revision, in one batch.
+// Every write is guarded by "the newest version is still baseRev", so two saves at once can't overwrite each other.
+async function saveState(env, user, a, baseRev, before, after, summary, revertOf = null) {
+  const keep = new Set((await restorableVideoIds(env, a.id)).map(v => v.id));
+  after.videos = [...new Set((after.videos || []).map(Number))].filter(id => keep.has(id)).sort((x, y) => x - y);
+  const keys = changedKeys(before, after);
+  if (!keys.length) fail(400, revertOf ? 'The page already looks like that version.' : 'Nothing changed.');
+  const linkChanged = keys.includes('website_url');
+  // newest version is still baseRev AND (page not locked OR a moderator is saving): a lock set mid-edit wins
+  const GUARD = '(SELECT COALESCE(MAX(id), 0) FROM revisions WHERE app_id = ?) = ? AND ((SELECT locked FROM apps WHERE id = ?) = 0 OR ? = 1)';
+  const G = [a.id, baseRev, a.id, user.mod ? 1 : 0];
+  const stmts = [env.DB.prepare(`UPDATE apps SET name=?, tagline=?, about=?, category=?, tags=?, pricing=?, platforms=?, shots=?, website_url=?, download_url=?,
+      builder_name=?, builder_line=?, builder_links=?, link_status=?, link_fails=?, updated_at=? WHERE id=? AND ${GUARD}`).bind(
+    after.name, after.tagline, after.about, after.category, JSON.stringify(after.tags), JSON.stringify(after.pricing), JSON.stringify(after.platforms), JSON.stringify(after.shots),
+    after.website_url, a.source === 'website' ? after.website_url : a.download_url,
+    after.builder_name, after.builder_line, JSON.stringify(after.builder_links),
+    linkChanged ? null : a.link_status, linkChanged ? 0 : a.link_fails, now(), a.id, ...G)];
+  if (keys.includes('videos')) {
+    // 3 = taken off by an edit (restorable). Report-hidden (1), admin-removed (2) and the pinned video are never touched.
+    stmts.push(env.DB.prepare(`UPDATE videos SET hidden = CASE WHEN id IN (SELECT value FROM json_each(?)) THEN 0 ELSE 3 END WHERE app_id = ? AND pinned = 0 AND hidden IN (0, 3) AND ${GUARD}`)
+      .bind(JSON.stringify(after.videos), a.id, ...G));
+  }
+  stmts.push(env.DB.prepare(`INSERT INTO revisions (app_id, user_id, summary, fields, data, revert_of, created_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${GUARD}`)
+    .bind(a.id, user.id, summary || autoSummary(keys), JSON.stringify(keys), JSON.stringify(after), revertOf, now(), ...G));
+  const res = await env.DB.batch(stmts);
+  if (!res[0].meta.changes) fail(409, (await env.DB.prepare('SELECT locked FROM apps WHERE id = ?').bind(a.id).first('locked')) && !user.mod ? LOCKED : STALE);
+  if (a.locked && user.mod) await logStmt(env, user, 'edit_locked', 'app', a.id, `${a.name}: ${summary || autoSummary(keys)}`).run();
+  return keys;
+}
+
+function builderLinks(v) {
+  const links = [];
+  for (const l of (Array.isArray(v) ? v : []).slice(0, 4)) {
+    if (!['site', 'github', 'instagram'].includes(l && l.kind)) continue;
+    try { const u = httpUrl(l.url); if (u) links.push({ kind: l.kind, url: u }); } catch { }
+  }
+  return links;
+}
+// Facts that come from GitHub never change by edit: the owner's name and their GitHub link.
+function fixFixed(a, before, after) {
+  if (a.source !== 'github') return;
+  after.builder_name = before.builder_name;
+  const gh = a.builder_login ? [{ kind: 'github', url: `https://github.com/${a.builder_login}` }] : [];
+  after.builder_links = [...(after.builder_links || []).filter(l => l.kind !== 'github'), ...gh];
+  if (same(after.builder_links.map(l => l.url).sort(), before.builder_links.map(l => l.url).sort()) && after.builder_links.length === before.builder_links.length) after.builder_links = before.builder_links;
+}
+
+// One validator per editable key. Each returns the stored value or throws a friendly 400.
+const WIKI_CHECK = {
+  name: v => clean(v, 40) || fail(400, 'Add the app name.'),
+  tagline: v => clean(v, 120) || fail(400, 'Add one line about it.'),
+  about: v => clean(v, 2000),
+  category: v => CATEGORIES.includes(v) ? v : fail(400, 'Pick a category.'),
+  tags: v => tagList(v),
+  pricing: v => pickList(v, PRICING, 'Free, Paid or Open source', true),
+  platforms: v => pickList(v, PLATFORMS, 'Mac, Windows, Web or iOS', true),
+  shots: v => shotList(v),
+  website_url: v => httpUrl(v),
+  builder_name: v => clean(v, 60) || null,
+  builder_line: v => clean(v, 160) || null,
+  builder_links: v => builderLinks(v),
+};
+
+async function editApp(req, env, user, slug) {
+  needUser(user);
+  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  const { a, b, baseRev, before } = await startEdit(req, env, user, slug);
+  const after = { ...before };
+  const locked = isBuilderOf(user, a) ? [] : lockedKeys(a);
+  for (const k of Object.keys(WIKI_CHECK)) {
+    if (!(k in b)) continue;
+    const v = WIKI_CHECK[k](b[k]);
+    if (locked.includes(k) && !same(v, before[k])) fail(403, 'The builder claimed this page. Only they can change the Built by box and the links.');
+    after[k] = v;
+  }
+  fixFixed(a, before, after);
+  if (a.source === 'website' && before.website_url && !after.website_url) fail(400, 'Website apps need a link.');
+  // a swapped download link is the worst vandalism: brand-new accounts can't change links
+  if (!same(before.website_url, after.website_url) && !user.mod && now() - user.created_at < 7 * DAY) fail(403, 'New accounts can\'t change links yet. Leave a comment and someone will check it.');
+  const keys = await saveState(env, user, a, baseRev, before, after, clean(b.summary, 120));
+  return json({ ok: true, slug: a.slug, changed: keys });
+}
+
+// Shared start of an edit or restore: the page, the body, the version it's based on, and the state at that version.
+async function startEdit(req, env, user, slug) {
+  let a = await getAppRow(env, slug);
+  if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
+  if (a.locked && !user.mod) fail(403, LOCKED);
+  await spamBrake(env, user, 'edit');
+  const b = await body(req);
+  await ensureBase(env, a, await wikiState(env, a)); // no-op once a page has history
+  const baseRev = await checkBase(env, a, b);
+  a = await getAppRow(env, slug); // read after the check; any newer write makes saveState's guard fail
+  return { a, b, baseRev, before: await wikiState(env, a) };
+}
+
+async function revert(req, env, user, slug) {
+  needUser(user);
+  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  const { a, b, baseRev, before } = await startEdit(req, env, user, slug);
+  const id = Number(b.rev_id);
+  if (!Number.isInteger(id)) fail(400, 'Pick a version.');
+  const r = await env.DB.prepare('SELECT data FROM revisions WHERE id = ? AND app_id = ?').bind(id, a.id).first();
+  if (!r) fail(404, 'That version is gone.');
+  let target;
+  try { target = JSON.parse(r.data); } catch { fail(500, 'That version is damaged.'); }
+  const after = { ...before };
+  const locked = isBuilderOf(user, a) ? [] : lockedKeys(a);
+  for (const k of WIKI_KEYS) {
+    if (!(k in target) || locked.includes(k)) continue;
+    if (k === 'videos') { after.videos = Array.isArray(target.videos) ? target.videos : before.videos; continue; }
+    try { after[k] = WIKI_CHECK[k](target[k]); } catch { /* an old value that no longer passes the rules stays as it is now */ }
+  }
+  fixFixed(a, before, after);
+  if (!same(before.website_url, after.website_url) && !user.mod && now() - user.created_at < 7 * DAY) after.website_url = before.website_url;
+  const keys = await saveState(env, user, a, baseRev, before, after, 'Restored an earlier version', id);
+  if (user.mod) await logStmt(env, user, 'revert', 'app', a.id, `${a.name}: back to version ${id}`).run();
+  return json({ ok: true, changed: keys });
+}
+
+async function history(env, user, slug) {
+  const a = await getAppRow(env, slug);
+  if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
+  await ensureBase(env, a, await wikiState(env, a)); // only writes for a page that has never had one
+  const { results } = await env.DB.prepare(
+    `SELECT r.id, r.summary, r.fields, r.data, r.revert_of, r.created_at, r.user_id, COALESCE(u.name, u.github_login) AS who
+     FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ? ORDER BY r.id DESC LIMIT 101`
+  ).bind(a.id).all();
+  const total = await env.DB.prepare('SELECT COUNT(*) n FROM revisions WHERE app_id = ?').bind(a.id).first('n');
+  const parse = d => { try { return JSON.parse(d); } catch { return {}; } };
+  // report-hidden or admin-removed videos never show their titles here
+  const vids = await env.DB.prepare('SELECT id, title, url, provider FROM videos WHERE app_id = ? AND hidden IN (0, 3)').bind(a.id).all();
+  const builder = a.claimed_by;
+  return json({
+    app: { slug: a.slug, name: a.name, source: a.source, claimed: !!a.claimed_by, started_by: a.shared_name || 'someone', locked: isBuilderOf(user, a) ? [] : lockedKeys(a) },
+    revisions: results.map(r => ({
+      id: r.id, summary: r.summary, fields: arr(r.fields), revert_of: r.revert_of, created_at: r.created_at,
+      who: r.who || 'someone', builder: !!builder && r.user_id === builder, data: parse(r.data),
+    })),
+    total, // up to 101 rows: the 101st is only there so the oldest shown row can be diffed
+    videos: Object.fromEntries(vids.results.map(v => [v.id, { title: v.title, url: v.url, provider: v.provider }])),
+  });
+}
+
+async function removeApp(env, user, slug) {
+  needUser(user);
+  const a = await getAppRow(env, slug);
+  if (!a || a.hidden === 2) fail(404, 'Not found.');
+  if (a.locked && !user.mod) fail(403, LOCKED);
+  if (!(await canRemove(env, user, a))) fail(403, 'Only Danny or the builder can remove this page. If something is wrong, use Report.');
+  const st = [env.DB.prepare('UPDATE apps SET hidden = 2, updated_at = ? WHERE id = ?').bind(now(), a.id)];
+  if (user.mod) st.push(logStmt(env, user, 'remove', 'app', a.id, a.name));
+  await env.DB.batch(st);
+  return json({ ok: true });
+}
+
+async function vote(env, user, slug) {
+  needUser(user);
+  const a = await env.DB.prepare('SELECT id FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
+  if (!a) fail(404, 'Not found.');
+  const del = await env.DB.prepare('DELETE FROM votes WHERE app_id = ? AND user_id = ?').bind(a.id, user.id).run();
+  let voted = false;
+  if (!del.meta.changes) {
+    await env.DB.prepare('INSERT OR IGNORE INTO votes (app_id, user_id, created_at) VALUES (?, ?, ?)').bind(a.id, user.id, now()).run();
+    voted = true;
+  }
+  const n = await env.DB.prepare('UPDATE apps SET votes = (SELECT COUNT(*) FROM votes WHERE app_id = ?) WHERE id = ? RETURNING votes').bind(a.id, a.id).first('votes');
+  return json({ voted, votes: n });
+}
+
+async function claim(env, user, slug) {
+  needUser(user);
+  const a = await getAppRow(env, slug);
+  if (!a || a.hidden) fail(404, 'Not found.');
+  if (a.claimed_by) fail(409, 'This app is already claimed.');
+  if (a.source !== 'github' || !a.builder_login) fail(400, 'Website apps: email Danny to claim.');
+  if (!user.github_id) fail(403, 'Sign in with GitHub to claim.');
+  if (!a.builder_github_id || Number(user.github_id) !== Number(a.builder_github_id)) fail(403, `Only the GitHub account ${a.builder_login} can claim this.`);
+  const done = await env.DB.prepare('UPDATE apps SET claimed_by = ?, updated_at = ? WHERE id = ? AND claimed_by IS NULL').bind(user.id, now(), a.id).run();
+  if (!done.meta.changes) fail(409, 'This app is already claimed.');
+  return json({ ok: true });
+}
+
+async function addComment(req, env, user, slug) {
+  needUser(user);
+  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  const a = await env.DB.prepare('SELECT id FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
+  if (!a) fail(404, 'Not found.');
+  await spamBrake(env, user, 'comment');
+  const b = await body(req);
+  const text = clean(b.body, 2000);
+  if (text.length < 2) fail(400, 'Write a little more.');
+  let parent = null;
+  if (b.parent_id != null) {
+    const pid = Number(b.parent_id);
+    if (!Number.isInteger(pid)) fail(400, 'Bad reply.');
+    const p = await env.DB.prepare('SELECT id, parent_id FROM comments WHERE id = ? AND app_id = ? AND hidden = 0').bind(pid, a.id).first();
+    if (!p) fail(400, 'That comment is gone.');
+    parent = p.parent_id || p.id; // one level of replies
+  }
+  const row = await env.DB.prepare('INSERT INTO comments (app_id, parent_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id').bind(a.id, parent, user.id, text, now()).first();
+  await env.DB.prepare('UPDATE apps SET comment_count = (SELECT COUNT(*) FROM comments WHERE app_id = ? AND hidden = 0) WHERE id = ?').bind(a.id, a.id).run();
+  return json({ ok: true, id: row.id }, 201);
+}
+
+async function deleteComment(env, user, id) {
+  needUser(user);
+  const c = await env.DB.prepare('SELECT * FROM comments WHERE id = ?').bind(id).first();
+  if (!c) fail(404, 'Not found.');
+  if (!(user.mod || user.id === c.user_id)) fail(403, 'Not yours.');
+  await env.DB.prepare('UPDATE comments SET hidden = 2 WHERE id = ?').bind(id).run();
+  await env.DB.prepare(`DELETE FROM reports WHERE target_type = 'comment' AND target_id = ?`).bind(id).run();
+  if (user.id !== c.user_id) await logStmt(env, user, 'delete_comment', 'comment', id, c.body.slice(0, 80)).run();
+  await env.DB.prepare('UPDATE apps SET comment_count = (SELECT COUNT(*) FROM comments WHERE app_id = ? AND hidden = 0) WHERE id = ?').bind(c.app_id, c.app_id).run();
+  return json({ ok: true });
+}
+
+function videoProvider(url) {
+  const u = new URL(url);
+  const h = u.hostname.replace(/^www\.|^m\./, '');
+  if (h === 'youtube.com' && (u.pathname === '/watch' && u.searchParams.get('v') || /^\/(shorts|live)\/[\w-]+/.test(u.pathname))) return 'YouTube';
+  if (h === 'youtu.be' && /^\/[\w-]+/.test(u.pathname)) return 'YouTube';
+  if (h === 'vimeo.com' && /^\/\d+/.test(u.pathname)) return 'Vimeo';
+  if (h === 'loom.com' && /^\/share\/[\w-]+/.test(u.pathname)) return 'Loom';
+  if (h === 'instagram.com' && /^\/(reel|reels|p|tv)\/[\w-]+/.test(u.pathname)) return 'Instagram';
+  return null;
+}
+async function oembed(provider, url) {
+  const ep = { YouTube: 'https://www.youtube.com/oembed?format=json&url=', Vimeo: 'https://vimeo.com/api/oembed.json?url=', Loom: 'https://www.loom.com/v1/oembed?url=' }[provider];
+  if (!ep) return {};
+  try {
+    const r = await fetch(ep + encodeURIComponent(url), { headers: { 'user-agent': 'djappshare' }, signal: AbortSignal.timeout(6000) });
+    if (!r.ok) return {};
+    const j = await r.json();
+    let thumb = null;
+    try { const t = new URL(j.thumbnail_url); if (t.protocol === 'https:') thumb = t.toString(); } catch { }
+    return { title: clean(j.title, 120) || null, thumb, duration: Number.isFinite(j.duration) ? Math.round(j.duration) : null };
+  } catch { return {}; }
+}
+
+async function addVideo(req, env, user, slug) {
+  needUser(user);
+  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  const a = await env.DB.prepare('SELECT * FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
+  if (!a) fail(404, 'Not found.');
+  if (a.locked && !user.mod) fail(403, LOCKED);
+  await spamBrake(env, user, 'video');
+  const b = await body(req);
+  const url = httpUrl(b.url, { required: true });
+  const provider = videoProvider(url);
+  if (!provider) fail(400, 'Use a YouTube, Vimeo, Loom or Instagram link.');
+  const before = await wikiState(env, a);
+  await ensureBase(env, a, before);
+  const pinned = user.id === a.claimed_by ? 1 : 0;
+  const old = await env.DB.prepare('SELECT id, hidden, pinned FROM videos WHERE app_id = ? AND url = ? AND hidden IN (0, 3)').bind(a.id, url).first();
+  if (old && old.hidden === 0 && (old.pinned || !pinned)) fail(409, 'That video is already here.');
+  let id = old && old.id;
+  if (!old) {
+    const meta = await oembed(provider, url);
+    // inserted hidden (2, not restorable) so it only goes live together with its history entry below
+    id = (await env.DB.prepare('INSERT INTO videos (app_id, url, provider, title, thumb, duration, added_by, pinned, hidden, created_at) VALUES (?,?,?,?,?,?,?,0,2,?) RETURNING id')
+      .bind(a.id, url, provider, meta.title || null, meta.thumb || null, meta.duration ?? null, user.id, now()).first()).id;
+  }
+  const stmts = [];
+  if (pinned) {
+    stmts.push(env.DB.prepare('UPDATE videos SET pinned = 0 WHERE app_id = ? AND id != ?').bind(a.id, id));
+    stmts.push(env.DB.prepare('UPDATE videos SET pinned = 1, hidden = 0 WHERE id = ?').bind(id));
+  } else stmts.push(env.DB.prepare('UPDATE videos SET hidden = 0 WHERE id = ?').bind(id));
+  if (a.locked && user.mod) stmts.push(logStmt(env, user, 'edit_locked', 'app', a.id, `${a.name}: added a walkthrough`));
+  await videoBatch(env, user, a, before, stmts, pinned ? 'Pinned the builder\'s walkthrough' : 'Added a walkthrough', ids => [...ids, id], !!pinned);
+  return json({ ok: true, pinned: !!pinned }, 201);
+}
+
+// Wiki: anyone signed in can take a walkthrough off (it shows in History and can be restored).
+// The builder's pinned video is builder-only.
+async function deleteVideo(env, user, id) {
+  needUser(user);
+  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  const v = await env.DB.prepare('SELECT * FROM videos WHERE id = ? AND hidden = 0').bind(id).first();
+  if (!v) fail(404, 'Not found.');
+  const a = await env.DB.prepare('SELECT * FROM apps WHERE id = ?').bind(v.app_id).first();
+  if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
+  if (a.locked && !user.mod) fail(403, LOCKED);
+  if (v.pinned && !isBuilderOf(user, a)) fail(403, 'Only the builder can take off their pinned video.');
+  await spamBrake(env, user, 'edit');
+  const before = await wikiState(env, a);
+  await ensureBase(env, a, before);
+  const vs = [env.DB.prepare('UPDATE videos SET hidden = ? WHERE id = ?').bind(v.pinned ? 2 : 3, id)];
+  if (user.mod && (a.locked || v.added_by !== user.id)) vs.push(logStmt(env, user, 'remove_video', 'video', id, `${a.name}: ${v.title || v.url}`));
+  await videoBatch(env, user, a, before, vs,
+    'Took off a walkthrough', ids => ids.filter(x => x !== id), !!v.pinned);
+  return json({ ok: true });
+}
+
+// A walkthrough change and its history entry go in one batch. The pinned video isn't part of the page state,
+// so pinning changes re-read the state afterwards instead of predicting it.
+async function videoBatch(env, user, a, before, stmts, summary, nextIds, pinChange) {
+  const after = { ...before, videos: nextIds(before.videos).sort((x, y) => x - y) };
+  stmts.push(env.DB.prepare('UPDATE apps SET updated_at = ? WHERE id = ?').bind(now(), a.id));
+  if (!pinChange) stmts.push(revInsert(env, a, user, summary, ['videos'], after, null));
+  await env.DB.batch(stmts);
+  if (pinChange) { // rare (builder only): record whatever the state is now
+    const real = await wikiState(env, a);
+    const keys = changedKeys(before, real);
+    if (keys.length) await revInsert(env, a, user, summary, keys, real, null).run();
+  }
+}
+
+async function report(req, env, user) {
+  needUser(user);
+  const b = await body(req);
+  const type = ['app', 'comment', 'video'].includes(b.type) ? b.type : fail(400, 'Bad report.');
+  const reason = REPORT_REASONS.includes(b.reason) ? b.reason : 'other';
+  let id;
+  if (type === 'app') {
+    const a = await env.DB.prepare('SELECT id FROM apps WHERE slug = ?').bind(String(b.slug || '')).first();
+    if (!a) fail(404, 'Not found.');
+    id = a.id;
+  } else {
+    id = Number(b.id);
+    if (!Number.isInteger(id)) fail(400, 'Bad report.');
+  }
+  const table = { app: 'apps', comment: 'comments', video: 'videos' }[type];
+  if (!(await env.DB.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).bind(id).first())) fail(404, 'Not found.');
+  await rateLimit(env, 'report:' + user.id, 15, DAY, 'That\'s a lot of reports for one day. A moderator will look at them.');
+  await env.DB.prepare('INSERT OR IGNORE INTO reports (target_type, target_id, user_id, reason, created_at) VALUES (?,?,?,?,?)').bind(type, id, user.id, reason, now()).run();
+  // Only accounts older than 3 days (or admins) count toward the auto-hide.
+  const n = await env.DB.prepare('SELECT COUNT(*) n FROM reports r JOIN users u ON u.id = r.user_id WHERE r.target_type = ? AND r.target_id = ? AND u.created_at < ? AND u.banned_at IS NULL').bind(type, id, now() - 3 * DAY).first('n');
+  if (n >= HIDE_AT || user.mod) {
+    const hid = await env.DB.prepare(`UPDATE ${table} SET hidden = 1 WHERE id = ? AND hidden = 0`).bind(id).run();
+    if (user.mod && hid.meta.changes) await logStmt(env, user, 'hide', type, id, 'reported: ' + reason).run();
+    if (type === 'comment') {
+      await env.DB.prepare('UPDATE apps SET comment_count = (SELECT COUNT(*) FROM comments WHERE app_id = apps.id AND hidden = 0) WHERE id = (SELECT app_id FROM comments WHERE id = ?)').bind(id).run();
+    }
+  }
+  return json({ ok: true });
+}
+
+// ---------- uploads (website apps' screenshots) ----------
+function sniff(bytes) {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return ['image/png', 'png'];
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return ['image/jpeg', 'jpg'];
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return ['image/webp', 'webp'];
+  return null;
+}
+async function upload(req, env, user) {
+  needUser(user);
+  await spamBrake(env, user, 'upload');
+  const len = Number(req.headers.get('content-length') || 0);
+  if (!len) fail(411, 'Bad upload.');
+  if (len > 4 * 1024 * 1024) fail(413, 'Images must be under 3 MB.');
+  const form = await req.formData().catch(() => fail(400, 'Bad upload.'));
+  const file = form.get('file');
+  if (!file || typeof file === 'string') fail(400, 'No image.');
+  if (file.size > 3 * 1024 * 1024) fail(413, 'Images must be under 3 MB.');
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const kind = sniff(buf);
+  if (!kind) fail(415, 'Use a PNG, JPG or WebP image.');
+  const key = `${randomToken(16)}.${kind[1]}`;
+  await env.SHOTS.put(key, buf, { httpMetadata: { contentType: kind[0] } });
+  await env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) VALUES (?,?,?,?)').bind(key, user.id, kind[0], now()).run();
+  return json({ url: `/img/${key}` }, 201);
+}
+async function serveImage(env, key) {
+  if (!/^[a-z0-9-]{1,64}\.(png|jpg|webp)$/.test(key)) return new Response('Not found', { status: 404 });
+  const obj = await env.SHOTS.get(key);
+  if (!obj) return new Response('Not found', { status: 404 });
+  return new Response(obj.body, {
+    headers: {
+      'content-type': obj.httpMetadata?.contentType || 'application/octet-stream',
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox",
+    },
+  });
+}
+
+// ---------- moderation + back end (12/18) ----------
+// Roles: admin (Danny, one) > moderator > user. Every API under /api/admin/ is moderator-only (checked in the router
+// AND in each function). Adding or removing moderators is admin-only. Every moderator action goes in mod_log.
+const LOCKED = 'A moderator locked this page from edits. Leave a comment if something needs fixing.';
+const BANNED = 'Your account can\'t post or edit right now. Email danny@wasound.com if you think this is a mistake.';
+const needMod = u => { if (!u || !u.mod || u.banned) fail(403, 'Moderators only.'); return u; };
+const needAdmin = u => { if (!u || !u.admin) fail(403, 'Only the admin can do that.'); return u; };
+const logStmt = (env, user, action, type, id, detail = '') => env.DB.prepare(
+  'INSERT INTO mod_log (actor_id, action, target_type, target_id, detail, created_at) VALUES (?,?,?,?,?,?)'
+).bind(user.id, action, type, id, clean(detail, 200), now());
+const likeArg = q => '%' + q.replace(/[\\%_]/g, c => '\\' + c) + '%';
+const roleOf = (row, env) => isAdmin(row, env) ? 'admin' : row.role === 'moderator' ? 'moderator' : 'user';
+
+async function adminSummary(env, user) {
+  needMod(user);
+  const t = now();
+  const c = await env.DB.prepare(`SELECT
+      (SELECT COUNT(*) FROM apps WHERE hidden = 0) AS apps_live,
+      (SELECT COUNT(*) FROM apps WHERE hidden = 1) AS apps_hidden,
+      (SELECT COUNT(*) FROM apps WHERE hidden = 2) AS apps_removed,
+      (SELECT COUNT(*) FROM apps WHERE locked = 1 AND hidden != 2) AS apps_locked,
+      (SELECT COUNT(*) FROM apps WHERE link_status = 'dead' AND hidden != 2) AS dead_links,
+      (SELECT COUNT(*) FROM (SELECT 1 FROM reports r WHERE NOT EXISTS (SELECT 1 FROM apps x WHERE r.target_type = 'app' AND x.id = r.target_id AND x.hidden = 2)
+         AND NOT EXISTS (SELECT 1 FROM comments x WHERE r.target_type = 'comment' AND x.id = r.target_id AND x.hidden = 2)
+         AND NOT EXISTS (SELECT 1 FROM videos x WHERE r.target_type = 'video' AND x.id = r.target_id AND x.hidden IN (2, 3)) GROUP BY target_type, target_id)) AS open_reports,
+      (SELECT COUNT(*) FROM users) AS users,
+      (SELECT COUNT(*) FROM users WHERE created_at > ?2) AS new_users_week,
+      (SELECT COUNT(*) FROM users WHERE banned_at IS NOT NULL) AS banned,
+      (SELECT COUNT(*) FROM users WHERE role = 'moderator') AS mods,
+      (SELECT COUNT(*) FROM revisions WHERE created_at > ?1) AS edits_day,
+      (SELECT COUNT(*) FROM revisions WHERE created_at > ?2) AS edits_week,
+      (SELECT COUNT(*) FROM comments WHERE hidden = 0) AS comments,
+      (SELECT COUNT(*) FROM mod_log WHERE created_at > ?2) AS mod_actions_week`).bind(t - DAY, t - 7 * DAY).first();
+  return json({ counts: c, role: user.admin ? 'admin' : 'moderator' });
+}
+
+// Reports queue: anything reported, auto-hidden, or with a dead link. Reasons are counted per item.
+async function adminQueue(env, user) {
+  needMod(user);
+  const R = t => `(SELECT COUNT(*) FROM reports r WHERE r.target_type='${t}' AND r.target_id=X.id) AS reports,
+    (SELECT group_concat(reason, ',') FROM reports r WHERE r.target_type='${t}' AND r.target_id=X.id) AS reasons,
+    (SELECT MAX(created_at) FROM reports r WHERE r.target_type='${t}' AND r.target_id=X.id) AS reported_at`;
+  const [apps, comments, videos] = await env.DB.batch([
+    env.DB.prepare(`SELECT X.id, X.slug, X.name, X.hidden, X.locked, X.link_status, ${R('app')} FROM apps X
+      WHERE X.hidden != 2 AND (X.hidden = 1 OR X.link_status = 'dead' OR X.id IN (SELECT target_id FROM reports WHERE target_type = 'app'))
+      ORDER BY reported_at DESC NULLS LAST, X.updated_at DESC LIMIT 200`),
+    env.DB.prepare(`SELECT X.id, X.body, X.hidden, X.created_at, a.slug, a.name AS app_name, COALESCE(u.name, u.github_login) AS who, X.user_id, ${R('comment')}
+      FROM comments X JOIN apps a ON a.id = X.app_id LEFT JOIN users u ON u.id = X.user_id
+      WHERE X.hidden != 2 AND (X.hidden = 1 OR X.id IN (SELECT target_id FROM reports WHERE target_type = 'comment')) ORDER BY reported_at DESC LIMIT 200`),
+    env.DB.prepare(`SELECT X.id, X.url, X.title, X.provider, X.hidden, a.slug, a.name AS app_name, ${R('video')}
+      FROM videos X JOIN apps a ON a.id = X.app_id
+      WHERE X.hidden NOT IN (2, 3) AND (X.hidden = 1 OR X.id IN (SELECT target_id FROM reports WHERE target_type = 'video')) ORDER BY reported_at DESC LIMIT 200`),
+  ]);
+  return json({ apps: apps.results, comments: comments.results, videos: videos.results });
+}
+
+async function adminApps(env, user, url) {
+  needMod(user);
+  const q = clean(url.searchParams.get('q'), 60);
+  const { results } = await env.DB.prepare(`SELECT a.id, a.slug, a.name, a.hidden, a.locked, a.link_status, a.votes, a.comment_count, a.created_at, a.updated_at,
+      a.claimed_by IS NOT NULL AS claimed, COALESCE(u.name, u.github_login) AS started_by,
+      (SELECT COUNT(*) FROM reports r WHERE r.target_type = 'app' AND r.target_id = a.id) AS reports,
+      (SELECT COUNT(*) FROM revisions r WHERE r.app_id = a.id) AS revisions
+    FROM apps a LEFT JOIN users u ON u.id = a.shared_by
+    WHERE (?1 = '' OR a.name LIKE ?2 ESCAPE '\\' OR a.slug LIKE ?2 ESCAPE '\\') ORDER BY a.updated_at DESC LIMIT 300`).bind(q, likeArg(q)).all();
+  return json({ apps: results });
+}
+
+// Users: emails are shown to the admin only.
+async function adminUsers(env, user, url) {
+  needMod(user);
+  const q = clean(url.searchParams.get('q'), 60);
+  const emailSearch = user.admin ? `OR u.email LIKE ?2 ESCAPE '\\'` : '';
+  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
+      (SELECT COUNT(*) FROM revisions r WHERE r.user_id = u.id) AS edits,
+      (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id) AS comments,
+      (SELECT COUNT(*) FROM apps a WHERE a.shared_by = u.id) AS started,
+      (SELECT COUNT(*) FROM reports r WHERE r.target_type = 'comment' AND r.target_id IN (SELECT id FROM comments WHERE user_id = u.id)) AS reported
+    FROM users u WHERE (?1 = '' OR u.name LIKE ?2 ESCAPE '\\' OR u.github_login LIKE ?2 ESCAPE '\\' ${emailSearch})
+    ORDER BY u.created_at DESC LIMIT 300`).bind(q, likeArg(q)).all();
+  return json({ users: results.map(r => userRow(r, env, user)) });
+}
+const userRow = (r, env, viewer) => ({
+  id: r.id, name: r.name || r.github_login || 'no name yet', github_login: r.github_login || null,
+  email: viewer.admin ? (r.email || null) : null, role: roleOf(r, env), banned: !!r.banned_at, banned_at: r.banned_at, banned_reason: r.banned_reason || '',
+  created_at: r.created_at, edits: r.edits, comments: r.comments, started: r.started, reported: r.reported, me: r.id === viewer.id,
+});
+
+async function adminMods(env, user) {
+  needMod(user);
+  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
+      0 AS edits, 0 AS comments, 0 AS started, 0 AS reported,
+      (SELECT COUNT(*) FROM mod_log l WHERE l.actor_id = u.id) AS actions, (SELECT MAX(created_at) FROM mod_log l WHERE l.actor_id = u.id) AS last_action
+    FROM users u WHERE u.role IN ('admin', 'moderator') OR u.is_admin = 1 ORDER BY u.role = 'admin' DESC, u.created_at ASC`).all();
+  return json({ mods: results.map(r => ({ ...userRow(r, env, user), actions: r.actions, last_action: r.last_action })), can_manage: !!user.admin });
+}
+
+async function adminEdits(env, user) {
+  needMod(user);
+  const { results } = await env.DB.prepare(`SELECT r.id, r.summary, r.fields, r.revert_of, r.created_at, r.user_id, a.slug, a.name AS app_name, a.locked,
+      COALESCE(u.name, u.github_login) AS who, u.banned_at, u.created_at AS user_created
+    FROM revisions r JOIN apps a ON a.id = r.app_id LEFT JOIN users u ON u.id = r.user_id
+    WHERE a.hidden != 2 ORDER BY r.id DESC LIMIT 100`).all();
+  return json({ edits: results.map(r => ({ ...r, fields: arr(r.fields), banned: !!r.banned_at, new_account: now() - (r.user_created || 0) < 7 * DAY })) });
+}
+
+async function adminLog(env, user) {
+  needMod(user);
+  const { results } = await env.DB.prepare(`SELECT l.id, l.action, l.target_type, l.target_id, l.detail, l.created_at, COALESCE(u.name, u.github_login) AS who
+    FROM mod_log l LEFT JOIN users u ON u.id = l.actor_id ORDER BY l.id DESC LIMIT 200`).all();
+  return json({ log: results });
+}
+
+// Content actions. app: hide, unhide, remove (admin), lock, unlock, link_ok, dismiss. comment: delete, unhide, dismiss. video: hide, unhide, dismiss.
+const ACTS = {
+  app: ['hide', 'unhide', 'remove', 'lock', 'unlock', 'link_ok', 'dismiss'],
+  comment: ['delete', 'unhide', 'dismiss'],
+  video: ['hide', 'unhide', 'dismiss'],
+};
+async function adminAct(req, env, user) {
+  needMod(user);
+  const b = await body(req);
+  const type = b.type, id = Number(b.id), action = b.action === 'linkok' ? 'link_ok' : b.action;
+  if (!Object.hasOwn(ACTS, type) || !Number.isInteger(id) || !ACTS[type].includes(action)) fail(400, 'Bad request.');
+  const table = { app: 'apps', comment: 'comments', video: 'videos' }[type];
+  const row = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first();
+  if (!row) fail(404, 'Not found.');
+  if (action === 'remove') needAdmin(user);
+  if (row.hidden === 2 && action !== 'unhide') fail(409, 'That was already removed.');
+  if (type === 'video' && row.hidden === 3) fail(409, 'That walkthrough was taken off by an edit. Restore it from the page history.');
+  if (row.hidden === 2) needAdmin(user);          // removed pages, deleted comments, taken-off pinned videos: only the admin brings them back
+  const t = now(), stmts = [];
+  const clear = () => stmts.push(env.DB.prepare('DELETE FROM reports WHERE target_type = ? AND target_id = ?').bind(type, id));
+  if (action === 'hide') stmts.push(env.DB.prepare(`UPDATE ${table} SET hidden = 1 WHERE id = ? AND hidden = 0`).bind(id));
+  if (action === 'unhide') { stmts.push(env.DB.prepare(`UPDATE ${table} SET hidden = 0 WHERE id = ?`).bind(id)); clear(); }
+  if (action === 'remove') { stmts.push(env.DB.prepare('UPDATE apps SET hidden = 2, updated_at = ? WHERE id = ?').bind(t, id)); clear(); }
+  if (action === 'delete') { stmts.push(env.DB.prepare('UPDATE comments SET hidden = 2 WHERE id = ?').bind(id)); clear(); }
+  if (action === 'dismiss') clear();
+  if (action === 'lock') stmts.push(env.DB.prepare('UPDATE apps SET locked = 1, locked_by = ?, locked_at = ? WHERE id = ?').bind(user.id, t, id));
+  if (action === 'unlock') stmts.push(env.DB.prepare('UPDATE apps SET locked = 0, locked_by = NULL, locked_at = NULL WHERE id = ?').bind(id));
+  if (action === 'link_ok') stmts.push(env.DB.prepare(`UPDATE apps SET link_status = 'ok', link_fails = 0 WHERE id = ?`).bind(id));
+  if (type === 'comment') stmts.push(env.DB.prepare('UPDATE apps SET comment_count = (SELECT COUNT(*) FROM comments WHERE app_id = ? AND hidden = 0) WHERE id = ?').bind(row.app_id, row.app_id));
+  const what = type === 'app' ? row.name : type === 'comment' ? row.body.slice(0, 80) : (row.title || row.url);
+  stmts.push(logStmt(env, user, action, type, id, clean(b.note, 120) ? `${what} · ${clean(b.note, 120)}` : what));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+}
+
+// People. ban/unban: moderators (not on the admin; a moderator only by the admin). make_mod/remove_mod: admin only.
+async function adminUser(req, env, user) {
+  needMod(user);
+  const b = await body(req);
+  const id = Number(b.id), action = b.action;
+  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod'].includes(action)) fail(400, 'Bad request.');
+  const t = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+  if (!t) fail(404, 'Not found.');
+  if (t.id === user.id) fail(400, 'You can\'t do that to yourself.');
+  const role = roleOf(t, env), name = t.name || t.github_login || `user ${t.id}`, reason = clean(b.reason, 160);
+  if (role === 'admin') fail(403, 'Nobody can change the admin.');
+  const stmts = [];
+  if (action === 'ban' || action === 'unban') {
+    if (role === 'moderator' && !user.admin) fail(403, 'Only the admin can ban or unban a moderator.');
+    if (action === 'unban' && !user.admin && t.banned_by) {
+      const by = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(t.banned_by).first();
+      if (by && isAdmin(by, env)) fail(403, 'The admin made this ban. Only the admin can lift it.');
+    }
+    if (action === 'ban') {
+      if (t.banned_at) fail(409, 'Already banned.');
+      // a banned moderator stops being one
+      stmts.push(env.DB.prepare(`UPDATE users SET banned_at = ?, banned_reason = ?, banned_by = ?, role = CASE WHEN role = 'moderator' THEN 'user' ELSE role END WHERE id = ?`).bind(now(), reason || null, user.id, id));
+    } else {
+      if (!t.banned_at) fail(409, 'Not banned.');
+      stmts.push(env.DB.prepare('UPDATE users SET banned_at = NULL, banned_reason = NULL, banned_by = NULL WHERE id = ?').bind(id));
+    }
+  } else {
+    needAdmin(user);
+    if (action === 'make_mod') {
+      if (t.banned_at) fail(409, 'Unban them first.');
+      if (role === 'moderator') fail(409, 'Already a moderator.');
+      stmts.push(env.DB.prepare(`UPDATE users SET role = 'moderator' WHERE id = ? AND role = 'user'`).bind(id));
+    } else {
+      if (role !== 'moderator') fail(409, 'Not a moderator.');
+      stmts.push(env.DB.prepare(`UPDATE users SET role = 'user' WHERE id = ? AND role = 'moderator'`).bind(id));
+    }
+  }
+  stmts.push(logStmt(env, user, action, 'user', id, reason ? `${name} · ${reason}` : name));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+}
+
+// ---------- app page (server-filled title + inline data) ----------
+async function appPage(req, env, user, slug) {
+  const data = await appDetail(env, user, slug);
+  const tpl = await env.ASSETS.fetch(new Request(new URL('/app-page', req.url)));
+  if (!data) {
+    const nf = await env.ASSETS.fetch(new Request(new URL('/404', req.url)));
+    return new Response(nf.body, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
+  }
+  const payload = JSON.stringify({ app: data, me: meJson(user, env) }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const desc = data.tagline;
+  const img = data.shots[0] ? (data.shots[0].startsWith('/') ? env.SITE_URL + data.shots[0] : data.shots[0]) : null;
+  const res = new HTMLRewriter()
+    .on('title', { element(e) { e.setInnerContent(`${data.name} — DJ AppShare`); } })
+    .on('meta[name="description"]', { element(e) { e.setAttribute('content', desc); } })
+    .on('meta[property="og:title"]', { element(e) { e.setAttribute('content', data.name); } })
+    .on('meta[property="og:description"]', { element(e) { e.setAttribute('content', desc); } })
+    .on('meta[property="og:image"]', { element(e) { if (img) e.setAttribute('content', img); else e.remove(); } })
+    .on('script#data', { element(e) { e.setInnerContent(payload, { html: true }); } })
+    .transform(tpl);
+  const h = new Headers(res.headers);
+  h.set('cache-control', 'no-store');
+  return new Response(res.body, { status: 200, headers: h });
+}
+
+// ---------- daily upkeep (cron): small batch per run, so every app gets checked about once a week ----------
+async function linkAlive(url) {
+  try {
+    const r = await fetch(url, { method: 'GET', redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (compatible; DJAppShareLinkCheck/1.0; +https://www.djappshare.org)' }, signal: AbortSignal.timeout(12000) });
+    r.body?.cancel();
+    if (r.status === 404 || r.status === 410) return 'dead';
+    return 'ok';                 // 5xx, 403, 429 = the site exists; don't flag
+  } catch (e) {
+    return /timeout|abort/i.test(String(e && e.name || e)) ? 'unknown' : 'dead'; // DNS/connection failure = dead; timeout = try again later
+  }
+}
+async function upkeep(env) {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
+    env.DB.prepare('DELETE FROM login_tokens WHERE expires_at < ?').bind(t - DAY),
+    env.DB.prepare('DELETE FROM oauth_states WHERE expires_at < ?').bind(t),
+    env.DB.prepare('DELETE FROM rate WHERE ts < ?').bind(t - 2 * DAY),
+  ]);
+  const { results } = await env.DB.prepare('SELECT * FROM apps WHERE hidden != 2 AND (link_checked_at IS NULL OR link_checked_at < ?) ORDER BY link_checked_at ASC NULLS FIRST LIMIT 12').bind(t - 6 * DAY).all();
+  for (const a of results) {
+    try {
+      let result = 'unknown';
+      if (a.source === 'github' && a.repo) {
+        try {
+          const info = await githubInfo(env, a.repo, { light: true });
+          await env.DB.prepare('UPDATE apps SET stars=?, release_tag=?, release_date=?, license=?, repo_updated=?, download_url=? WHERE id=?')
+            .bind(info.stars, info.release_tag, info.release_date, info.license, info.updated, info.release_url || info.repo_url, a.id).run();
+          result = 'ok';
+        } catch (e) { result = e instanceof HttpError && (e.status === 404 || e.status === 400) ? 'dead' : 'unknown'; }
+      } else if (a.website_url) {
+        result = await linkAlive(a.website_url);
+      }
+      if (result === 'unknown') { await env.DB.prepare('UPDATE apps SET link_checked_at=? WHERE id=?').bind(now() - 5 * DAY, a.id).run(); continue; } // retry in ~1 day
+      const fails = result === 'ok' ? 0 : a.link_fails + 1;
+      const status = result === 'ok' ? 'ok' : (fails >= 2 ? 'dead' : a.link_status);
+      await env.DB.prepare('UPDATE apps SET link_fails=?, link_status=?, link_checked_at=? WHERE id=?').bind(fails, status, now(), a.id).run();
+    } catch (e) { console.error('upkeep', a.slug, e && e.message); }
+  }
+}
+
+// ---------- router ----------
+function sameOrigin(req, env) {
+  const o = req.headers.get('origin');
+  if (!o) return false;
+  return o === new URL(req.url).origin || o === env.SITE_URL;
+}
+
+async function route(req, env) {
+  const url = new URL(req.url);
+  const p = url.pathname;
+  const m = req.method;
+
+  // djappshare.org -> www.djappshare.org (same path)
+  if (env.APEX_HOST && url.hostname === env.APEX_HOST) return Response.redirect(env.SITE_URL + p + url.search, 301);
+  if (p.startsWith('/img/') && m === 'GET') return serveImage(env, p.slice(5));
+  if (p === '/api/auth/verify' && m === 'GET') return verifyPage(req);
+
+  if (m !== 'GET' && m !== 'HEAD' && !sameOrigin(req, env)) return err(403, 'Bad origin.');
+
+  const user = await currentUser(req, env);
+  let mm;
+  // banned accounts can read and sign out, nothing else (one gate for every write)
+  if (user && user.banned && m !== 'GET' && m !== 'HEAD' && !p.startsWith('/api/auth/')) return err(403, BANNED);
+  // the back end page: moderators only (the APIs check again on every call)
+  if ((p === '/admin' || p === '/admin/' || p === '/admin.html') && m === 'GET') {
+    if (!user || !user.mod || user.banned) { const nf = await env.ASSETS.fetch(new Request(new URL('/404', req.url))); return new Response(nf.body, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }); }
+    const page = await env.ASSETS.fetch(new Request(new URL('/admin', req.url)));
+    return new Response(page.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  }
+
+  if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/?$/)) && m === 'GET') return appPage(req, env, user, mm[1]);
+  if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/history\/?$/)) && m === 'GET') return env.ASSETS.fetch(new Request(new URL('/history-page', req.url)));
+
+  if (p === '/api/me' && m === 'GET') return json(meJson(user, env));
+  if (p === '/api/me/name' && m === 'POST') return setName(req, env, user);
+  if (p === '/api/auth/email' && m === 'POST') return emailSignIn(req, env);
+  if (p === '/api/auth/verify' && m === 'POST') return verifyPost(req, env);
+  if (p === '/api/auth/github' && m === 'GET') return githubStart(req, env);
+  if (p === '/api/auth/github/callback' && m === 'GET') return githubCallback(req, env);
+  if (p === '/api/auth/logout' && m === 'POST') return logout(req, env);
+
+  if (p === '/api/github' && m === 'GET') {
+    needUser(user);
+    await rateLimit(env, 'gh:' + user.id, 30, 3600, 'Too many lookups. Try again in a bit.');
+    return json(await githubInfo(env, url.searchParams.get('repo')));
+  }
+  if (p === '/api/upload' && m === 'POST') return upload(req, env, user);
+  if (p === '/api/report' && m === 'POST') return report(req, env, user);
+  if (p.startsWith('/api/admin/')) {
+    needMod(user);                                   // every admin API: moderators and the admin only
+    if (m === 'GET') {
+      const fn = { '/api/admin/summary': adminSummary, '/api/admin/queue': adminQueue, '/api/admin/apps': adminApps, '/api/admin/users': adminUsers,
+        '/api/admin/mods': adminMods, '/api/admin/edits': adminEdits, '/api/admin/log': adminLog }[p];
+      if (fn) return fn(env, user, url);
+    }
+    if (p === '/api/admin/act' && m === 'POST') return adminAct(req, env, user);
+    if (p === '/api/admin/user' && m === 'POST') return adminUser(req, env, user);
+    return err(404, 'Not found.');
+  }
+
+  if (p === '/api/apps' && m === 'GET') return listApps(env, user);
+  if (p === '/api/apps' && m === 'POST') return createApp(req, env, user);
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})$/))) {
+    if (m === 'GET') { const d = await appDetail(env, user, mm[1]); return d ? json({ app: d }) : err(404, 'Not found.'); }
+    if (m === 'PUT') return editApp(req, env, user, mm[1]);
+    if (m === 'DELETE') return removeApp(env, user, mm[1]);
+  }
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/(vote|claim|comments|videos)$/)) && m === 'POST') {
+    const [, slug, what] = mm;
+    if (what === 'vote') return vote(env, user, slug);
+    if (what === 'claim') return claim(env, user, slug);
+    if (what === 'comments') return addComment(req, env, user, slug);
+    if (what === 'videos') return addVideo(req, env, user, slug);
+  }
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/revert$/)) && m === 'POST') return revert(req, env, user, mm[1]);
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/history$/)) && m === 'GET') return history(env, user, mm[1]);
+  if ((mm = p.match(/^\/api\/comments\/(\d+)$/)) && m === 'DELETE') return deleteComment(env, user, Number(mm[1]));
+  if ((mm = p.match(/^\/api\/videos\/(\d+)$/)) && m === 'DELETE') return deleteVideo(env, user, Number(mm[1]));
+
+  if (p.startsWith('/api/')) return err(404, 'Not found.');
+  return env.ASSETS.fetch(req);
+}
+
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+export default {
+  async fetch(req, env) {
+    let res;
+    try {
+      res = await route(req, env);
+    } catch (e) {
+      if (e instanceof HttpError) res = err(e.status, e.message);
+      else { console.error(e && e.stack || e); res = err(500, 'Something broke. Try again.'); }
+    }
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('text/html')) {
+      res = new Response(res.body, res);
+      res.headers.set('content-security-policy', PAGE_CSP);
+      res.headers.set('x-content-type-options', 'nosniff');
+      res.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+    }
+    return res;
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(upkeep(env));
+  },
+};

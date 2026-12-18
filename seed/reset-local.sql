@@ -1,0 +1,11 @@
+DELETE FROM apps;
+DELETE FROM users;
+DELETE FROM votes;
+DELETE FROM comments;
+DELETE FROM videos;
+DELETE FROM reports;
+DELETE FROM sessions;
+DELETE FROM login_tokens;
+DELETE FROM rate;
+DELETE FROM uploads;
+DELETE FROM revisions;

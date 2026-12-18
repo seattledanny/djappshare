@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/js/theme.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css">
+<title>Back end — DJ AppShare</title>
+<script type="module" src="/js/admin.js"></script>
+</head>
+<body>
+<header class="top"></header>
+<main class="wrap">
+  <section class="intro">
+    <h1>Back end</h1>
+    <p id="whoami">Reports, pages, people and the moderator log. Every action here is logged.</p>
+  </section>
+  <div class="mfilters"><div class="scroller" id="mtabs" role="tablist" aria-label="Sections"></div></div>
+  <div class="layout">
+    <aside class="side" aria-label="Sections">
+      <h2>Moderation</h2>
+      <ul class="cats" id="tabs"></ul>
+    </aside>
+    <section aria-live="polite">
+      <div class="listhead">
+        <div class="active-filters"><span class="count" id="count">Loading…</span></div>
+        <form class="search admsearch" role="search" id="asearch" hidden>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>
+          <input aria-label="Search" type="search" placeholder="Search" autocomplete="off">
+        </form>
+      </div>
+      <div id="pane"></div>
+    </section>
+  </div>
+</main>
+<footer class="foot"></footer>
+</body>
+</html>

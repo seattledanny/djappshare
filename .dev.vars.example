@@ -1,0 +1,12 @@
+# Copy to .dev.vars for local dev (git-ignored). Never commit real values.
+SITE_URL=http://localhost:8787
+# DEV_LINKS=1 shows the sign-in link on screen instead of emailing it. Local only.
+DEV_LINKS=1
+# Who is admin (comma lists). On the live Worker these are secrets: wrangler secret put ADMIN_EMAILS
+ADMIN_EMAILS=you@example.com
+ADMIN_GITHUB_IDS=
+# GitHub sign-in (optional). Make an OAuth app with callback <SITE_URL>/api/auth/github/callback
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+# Optional: a GitHub token with no scopes, to raise the API rate limit for repo stats
+GITHUB_TOKEN=

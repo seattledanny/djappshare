@@ -1,0 +1,166 @@
+-- DJ AppShare (www.djappshare.org) D1 schema
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE,
+  github_id INTEGER UNIQUE,
+  github_login TEXT,
+  name TEXT,
+  avatar_url TEXT,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user'
+  banned_at INTEGER,
+  banned_reason TEXT,
+  banned_by INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS users_role ON users(role);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_tokens (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  ip TEXT,
+  next TEXT,
+  expires_at INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS login_tokens_email ON login_tokens(email, created_at);
+CREATE INDEX IF NOT EXISTS login_tokens_ip ON login_tokens(ip, created_at);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  next TEXT,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS apps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  tagline TEXT NOT NULL,
+  about TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL,              -- 'github' | 'website'
+  repo TEXT,                         -- owner/name
+  website_url TEXT,
+  download_url TEXT,
+  stars INTEGER,
+  release_tag TEXT,
+  release_date TEXT,
+  license TEXT,
+  repo_updated TEXT,
+  category TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
+  pricing TEXT NOT NULL DEFAULT '[]', -- ["Free","Paid","Open source"]
+  platforms TEXT NOT NULL DEFAULT '[]',
+  shots TEXT NOT NULL DEFAULT '[]',
+  builder_name TEXT,
+  builder_login TEXT,                 -- GitHub owner login (claim key)
+  builder_avatar TEXT,
+  builder_line TEXT,
+  builder_links TEXT NOT NULL DEFAULT '[]', -- [{kind,url}]
+  builder_github_id INTEGER,          -- repo owner's numeric GitHub id (claim key)
+  claimed_by INTEGER,
+  shared_by INTEGER NOT NULL,
+  votes INTEGER NOT NULL DEFAULT 0,
+  comment_count INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0,  -- 1 = auto-hidden by reports, 2 = removed
+  link_status TEXT,                   -- 'ok' | 'dead'
+  link_fails INTEGER NOT NULL DEFAULT 0,
+  link_checked_at INTEGER,
+  locked INTEGER NOT NULL DEFAULT 0,  -- 1 = locked from edits by a moderator
+  locked_by INTEGER,
+  locked_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS apps_shared_by ON apps(shared_by, created_at);
+
+CREATE TABLE IF NOT EXISTS votes (
+  app_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (app_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER NOT NULL,
+  parent_id INTEGER,
+  user_id INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comments_app ON comments(app_id, created_at);
+CREATE INDEX IF NOT EXISTS comments_user ON comments(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS videos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  title TEXT,
+  thumb TEXT,
+  duration INTEGER,
+  added_by INTEGER NOT NULL,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS videos_app ON videos(app_id);
+
+CREATE TABLE IF NOT EXISTS reports (
+  target_type TEXT NOT NULL,   -- 'app' | 'comment' | 'video'
+  target_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (target_type, target_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS uploads (
+  key TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  content_type TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS uploads_user ON uploads(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS rate (
+  key TEXT NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rate_key ON rate(key, ts);
+
+-- Wiki: every edit is a revision holding the full editable state after the edit.
+CREATE TABLE IF NOT EXISTS revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  summary TEXT NOT NULL,
+  fields TEXT NOT NULL DEFAULT '[]',   -- keys changed
+  data TEXT NOT NULL,                  -- JSON snapshot after this edit
+  revert_of INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS revisions_app ON revisions(app_id, id);
+CREATE INDEX IF NOT EXISTS revisions_user ON revisions(user_id, created_at);
+CREATE INDEX IF NOT EXISTS revisions_time ON revisions(created_at);
+
+-- Moderation: every moderator/admin action.
+CREATE TABLE IF NOT EXISTS mod_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_id INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id INTEGER NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mod_log_time ON mod_log(created_at);
