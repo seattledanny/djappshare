@@ -691,7 +691,7 @@ a.stat:hover { border-color: var(--ink-3); }
 .beta { display: inline-flex; align-items: center; vertical-align: middle; height: 20px; padding: 0 7px; margin-left: 8px; border: 1px solid var(--beta); border-radius: var(--pill);
   background: var(--beta-wash); color: var(--beta); font-size: 11px; font-weight: 700; line-height: 1; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; position: relative; top: -2px; }
 .apphead h1 .beta { height: 24px; padding: 0 9px; font-size: 12px; top: -4px; margin-left: 10px; }
-.facts dd .beta { margin-left: 0; top: 0; }
+.facts dd .beta { margin-left: 0; top: -1px; vertical-align: baseline; }
 .picks .tag[role="radio"][aria-checked="true"] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
 .picks .tag[role="radio"][aria-checked="true"]::before { content: '✓'; margin-right: 6px; }
 .listhead .betatoggle { height: 32px; font-weight: 600; }

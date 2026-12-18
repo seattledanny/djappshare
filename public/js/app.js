@@ -192,7 +192,7 @@ function support() {
 }
 
 function facts() {
-  const rows = [['Status', a.status === 'beta' ? `${betaBadge(a)} <span class="dim">a big work in progress</span>` : 'Released']];
+  const rows = [['Status', a.status === 'beta' ? betaBadge(a) : 'Released']];
   if (a.source === 'github') rows.push(['Source', `<a data-out="out" href="${esc(safeUrl(a.repo_url))}" rel="noopener nofollow" target="_blank">GitHub repo ↗</a>`]);
   else rows.push(['Website', a.website_url ? `<a data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>` : 'No public link']);
   if (a.website_url && a.source === 'github') rows.push(['Website', `<a data-out="out" href="${esc(safeUrl(a.website_url))}" rel="noopener nofollow" target="_blank">${esc(host(a.website_url))} ↗</a>`]);

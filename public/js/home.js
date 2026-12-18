@@ -62,13 +62,14 @@ function syncUrl() {
 }
 
 function renderFilters() {
-  const count = c => apps.filter(a => !c || a.category === c).length;
+  const pool = f.noBeta ? apps.filter(a => a.status !== 'beta') : apps;   // Hide betas on: counts skip them too
+  const count = c => pool.filter(a => !c || a.category === c).length;
   $('#cats').innerHTML = ['', ...categories].map(c =>
     `<li><a href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : 'All'} <span>${count(c)}</span></a></li>`).join('');
   $('#mcats').innerHTML = ['', ...categories].filter(c => !c || count(c)).map(c =>
-    `<a class="chip" href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : `All ${apps.length}`}</a>`).join('');
+    `<a class="chip" href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : `All ${pool.length}`}</a>`).join('');
   const freq = {};
-  for (const a of apps) for (const t of a.tags) freq[t] = (freq[t] || 0) + 1;
+  for (const a of pool) for (const t of a.tags) freq[t] = (freq[t] || 0) + 1;
   const extra = Object.keys(freq).sort((x, y) => freq[y] - freq[x] || x.localeCompare(y)).slice(0, 8);
   const all = [...PLATFORMS, ...extra, ...PRICING];
   for (const t of f.tags) if (!all.includes(t)) all.push(t);
