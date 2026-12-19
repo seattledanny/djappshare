@@ -21,7 +21,7 @@ uid() { sqlv "SELECT id AS v FROM users WHERE email = '$1@example.com'"; }
 # run share-meta checks on a page; one PASS/FAIL line for the page
 page() { local label=$1 path=$2; shift 2; local r; r=$(python3 "$SM" "$B$path" "$@" 2>&1)
   if [ $? = 0 ]; then ok "$label"; else bad "$label" "$(echo "$r" | grep -v '^ok' | head -4 | tr '\n' ' ')"; fi; }
-CARD=("og:image=$B/og-card.png" 'og:image:width=1200' 'og:image:height=630' 'og:image:alt~=DJ AppShare' 'og:image#=2' "twitter:image=$B/og-card.png" 'twitter:card=summary_large_image')
+CARD=("og:image=$B/og-card.png?v=2" 'og:image:width=1200' 'og:image:height=630' 'og:image:alt~=DJ AppShare' 'og:image#=2' "twitter:image=$B/og-card.png?v=2" 'twitter:card=summary_large_image')
 COMMON=('og:site_name=DJ AppShare' 'og:title#=1' 'og:description#=1' 'description#=1' 'twitter:card#=1')
 
 echo "Step 1 of 5: site card files"

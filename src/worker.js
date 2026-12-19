@@ -1834,8 +1834,8 @@ function shareImg(env, u) {
   try { const x = new URL(u); return x.protocol === 'https:' ? x.href : null; } catch { return null; }
 }
 const siteCard = env => [
-  { url: `${siteBase(env)}/og-card.png`, w: 1200, h: 630, alt: CARD_ALT },
-  { url: `${siteBase(env)}/og-card-square.png`, w: 1200, h: 1200, alt: CARD_ALT },
+  { url: `${siteBase(env)}/og-card.png?v=2`, w: 1200, h: 630, alt: CARD_ALT },
+  { url: `${siteBase(env)}/og-card-square.png?v=2`, w: 1200, h: 1200, alt: CARD_ALT },
 ];
 // m = { title, desc, path (null = no canonical/og:url, e.g. 404), type, img (url or null = site card), imgAlt, small (square photo) }
 function shareTags(env, m) {
