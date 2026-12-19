@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Load SQL files into a LOCAL dev server's database through its test hook (/api/dev/sql, needs DEV_SQL=1).
 // Used by scripts/test-all.sh. Usage: node scripts/dev-sql.mjs <base> <file.sql>...
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 
 // split on ; outside quotes and comments; comments are dropped
@@ -34,4 +34,7 @@ async function main() {
   console.log(`  ok  ${f.split('/').slice(-2).join('/')} (${batch.length} statements)`);
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+// run main() only when started as a script (tests import splitSql). Compare real paths: on a Mac /tmp is a link to
+// /private/tmp, and a checkout under a linked folder must still seed (it used to skip silently).
+const isMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (process.argv[1] && isMain()) await main();

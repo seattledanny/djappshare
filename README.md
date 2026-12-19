@@ -22,36 +22,49 @@ One Cloudflare Worker with static assets. No framework, no build step.
 | Email | Cloudflare Email Sending (`send_email` binding) for magic-link sign-in |
 | GitHub OAuth | optional second sign-in |
 
-## Local dev
+## Quick start: run your own copy
 
-Needs Node 20+.
+Everything runs on your computer. No Cloudflare account, no keys, no real email.
+
+You need: **Node 20+**, **git**, and (for the tests) `bash`, `curl`, `python3` and `openssl`. Mac and Linux work; on Windows use WSL.
 
 ```bash
+git clone https://github.com/<you>/djappshare.git   # your fork
+cd djappshare
 npm install
-cp wrangler.example.jsonc wrangler.jsonc     # local dev works with the placeholder ids
-cp .dev.vars.example .dev.vars               # DEV_LINKS=1 shows sign-in links on screen
-scripts/seed.sh --local                      # schema + sample apps + screenshots
-npx wrangler dev --local                     # http://localhost:8787
+cp wrangler.example.jsonc wrangler.jsonc   # the placeholder ids are fine for local dev
+cp .dev.vars.example .dev.vars             # local settings: sign-in links on screen, you@example.com is admin
+npm run seed                               # local database + sample apps + screenshots
+npm run dev                                # http://localhost:8787
 ```
 
-Sign in with any email; the link shows on screen (local only). To be admin locally, put your email in `ADMIN_EMAILS` in `.dev.vars`.
+Open http://localhost:8787. You should see the sample apps.
+
+- **Sign in:** press Sign in, type any email. With `DEV_LINKS=1` (already in `.dev.vars`) the sign-in link shows on screen instead of being emailed. Sign in as `you@example.com` to be admin (change `ADMIN_EMAILS` in `.dev.vars` to use another email).
+- **GitHub and Google sign-in:** off unless you add keys. Their buttons just don't show. Email sign-in is all you need for local work. To try them, see `.dev.vars.example` and [GOOGLE-SETUP.md](GOOGLE-SETUP.md).
+- **Start over:** `scripts/sql-local.sh seed/reset-local.sql` then `npm run seed`. Or delete the `.wrangler` folder.
+- `npm install` may print an "install-scripts" warning on newer npm. It's safe to ignore: the dev server still runs.
 
 ## Tests
 
-Run against a local server on a freshly seeded database (`scripts/sql-local.sh seed/reset-local.sql` then `scripts/seed.sh --local`):
-
 ```bash
-scripts/api-test.sh http://localhost:8787            # sign-in, wiki edits, votes, uploads, abuse limits
-scripts/roles-test.sh http://localhost:8787          # roles + moderation (start the server with ADMIN_EMAILS=boss@example.com)
-node scripts/apex-test.mjs                            # bare domain redirects to www
+npm test                         # every suite, ~12 min
+ONLY=api npm test                # one suite (api, roles, status, addons, pictures, leaderboard, profile, ...)
+npm run check                    # quick: does src/worker.js parse
 ```
+
+`npm test` runs `scripts/test-all.sh`. You don't start anything yourself: for each suite it starts its own dev server on a free port with an empty database in a temp folder, loads the sample data, runs the suite and stops the server. GitHub, Google, Gravatar and outside websites are faked on 127.0.0.1, so nothing leaves your computer. It ends with `DONE: all green` when everything passes. Output goes to `.test-results/` (git-ignored).
+
+Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [starter ideas](GOOD-FIRST-ISSUES.md).
 
 ## Deploy (your own copy)
 
-1. Make a D1 database and an R2 bucket, put their ids and your domain in `wrangler.jsonc`.
+Only if you want your own live site. You don't need this to send a pull request.
+
+1. Make a D1 database and an R2 bucket. In `wrangler.jsonc` put your account id, their ids, and **your own domain** in `routes`, `SITE_URL`, `APEX_HOST` and `FROM_EMAIL`.
 2. Turn on Cloudflare Email Sending for your domain and set `FROM_EMAIL`.
 3. `scripts/sql-remote.sh schema.sql` (fresh database).
-4. Secrets: `npx wrangler secret put ADMIN_EMAILS` (and `ADMIN_GITHUB_IDS`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` if you use GitHub sign-in).
+4. Secrets: `npx wrangler secret put ADMIN_EMAILS` (and `ADMIN_GITHUB_IDS`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` if you use GitHub sign-in; `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` for Google, see GOOGLE-SETUP.md).
 5. `npx wrangler deploy`.
 
 Upgrading an older database: run the `seed/migrate-*.sql` files you haven't run yet, in order.
@@ -62,7 +75,7 @@ Upgrading an older database: run the `seed/migrate-*.sql` files you haven't run 
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Questions: danny@wasound.com.
+Fork it, run it, make it better, send a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) and [GOOD-FIRST-ISSUES.md](GOOD-FIRST-ISSUES.md). Danny reviews every pull request; nothing goes live without him. Questions: danny@wasound.com.
 
 ## License
 

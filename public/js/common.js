@@ -577,6 +577,7 @@ const FOOT = `<div class="wrap">
   <span>A public wiki of DJ apps. We don't host or check apps. They live on the builder's own site or GitHub.</span>
   <span><a href="/leaderboard">Leaderboard</a> · <a href="/people">People</a> · <a href="/about">About</a> · <a href="/about#rules">Rules</a> · <a href="/about#problem">Report a problem</a></span>
   <button class="pillswitch" type="button" id="funbtn" aria-pressed="false" aria-label="Rain theme: code rain" title="Rain theme: code rain"><i class="pill blue" aria-hidden="true"></i><span class="or" aria-hidden="true">or</span><i class="pill red" aria-hidden="true"></i></button>
+  <span class="forkline">This site is open source. <a href="https://github.com/seattledanny/djappshare">Fork it and add a feature</a> · <a href="/about#build">How to help</a></span>
 </div>`;
 
 export async function boot(opts = {}) {

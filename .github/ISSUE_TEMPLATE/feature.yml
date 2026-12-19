@@ -1,0 +1,27 @@
+name: Feature idea
+description: Something that would make DJ AppShare better
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What's the idea?
+      description: Plain words are great. What would you see or do on the site?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help DJs?
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Want to build it yourself?
+      options:
+        - "Yes, I'd like to send a pull request"
+        - "Maybe, with some help"
+        - "No, just sharing the idea"
+    validations:
+      required: true

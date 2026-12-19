@@ -11,9 +11,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 webfetch launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
+SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 webfetch fork launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; webfetch) echo 59;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; webfetch) echo 59;; fork) echo 30;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
@@ -72,7 +72,9 @@ for s in "${SUITES[@]}"; do
        --var CLICK_SALT:devsalt --var "GITHUB_API:http://127.0.0.1:$GHP" "${GOOGLE_VARS[@]}"; then
     echo "  FAILED: dev server didn't start (see .test-results/$s.server.log)"; tail -5 "$OUTD/$s.server.log"; stop_dev
     TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: server didn't start"); continue; fi
-  if ! node "$ROOT/scripts/dev-sql.mjs" "$B" "$ROOT/schema.sql" "$ROOT/seed/seed.sql" "$ROOT/seed/migrate-002.sql" "$ROOT/seed/status-beta.sql"; then
+  # seeding must print one "ok" line per file (a seeder that quietly does nothing used to look fine)
+  if ! seeded=$(node "$ROOT/scripts/dev-sql.mjs" "$B" "$ROOT/schema.sql" "$ROOT/seed/seed.sql" "$ROOT/seed/migrate-002.sql" "$ROOT/seed/status-beta.sql") \
+     || [ "$(printf '%s\n' "$seeded" | grep -c '^  ok  ')" != 4 ]; then
     echo "  FAILED: seeding"; stop_dev; TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: seeding failed"); continue; fi
   script=$s; arg=(); case $s in launch-*) script=launch; arg=("${s#launch-}");; esac
   CLICK_SALT=devsalt STATE_DIR="$STATE" FAKE_GOOGLE="http://127.0.0.1:$GGP" FAKE_WEB="http://127.0.0.1:$FWP" ROOT="$ROOT" bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!

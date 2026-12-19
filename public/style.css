@@ -124,6 +124,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .foot { border-top: 1px solid var(--line); padding: var(--s5) 0 var(--s6); font-size: 13px; color: var(--ink-3); }
 .foot .wrap { display: flex; gap: var(--s4); flex-wrap: wrap; justify-content: space-between; }
 .foot a { color: var(--ink-2); }
+/* fork invite (Danny 12/19): its own row under the footer links */
+.foot .forkline { flex-basis: 100%; color: var(--ink-2); }
+.foot .forkline a { color: var(--ink); font-weight: 500; white-space: nowrap; }
 
 /* mobile filter bar (hidden on desktop) */
 .mfilters { display: none; }
@@ -480,6 +483,9 @@ body.web .src-gh { display: none; }
 .page h1 { font-size: var(--t-2xl); letter-spacing: -0.02em; margin: 0 0 var(--s3); line-height: 1.15; }
 .page h2 { font-size: var(--t-lg); margin: var(--s5) 0 var(--s2); }
 .page p, .page li { color: var(--ink-2); }
+/* numbered steps (About > Help build this site): no extra-wide indent, a small gap between steps (Sloane 12/19) */
+.page ol { padding-left: 1.4em; }
+.page ol li + li { margin-top: var(--s1); }
 @media (max-width: 820px) { .menu > button { max-width: 110px; } }
 
 /* ---------- motion: subtle, and only when the person allows it ---------- */

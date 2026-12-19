@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Add your app to the site
+    url: https://www.djappshare.org/submit
+    about: No issue needed. Sign in and press Share.
+  - name: Security problem
+    url: https://www.djappshare.org/about#problem
+    about: Please email Danny instead of opening a public issue.

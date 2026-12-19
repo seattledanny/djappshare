@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --local",
+    "seed": "bash scripts/seed.sh --local",
+    "test": "bash scripts/test-all.sh",
     "check": "node --check src/worker.js",
     "test:api": "bash scripts/api-test.sh",
     "test:roles": "bash scripts/roles-test.sh",
-    "test:apex": "node scripts/apex-test.mjs"
+    "test:apex": "node scripts/apex-test.mjs",
+    "test:fork": "ONLY=fork bash scripts/test-all.sh"
   },
   "devDependencies": {
     "wrangler": "^4.176.0"
