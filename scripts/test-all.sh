@@ -11,14 +11,14 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
+SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 webfetch launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; webfetch) echo 59;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
 free_port() { python3 -c "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1]);s.close()"; }
-DEV=""; GH=""; GG=""; STATE=""
+DEV=""; GH=""; GG=""; FW=""; STATE=""
 stop_dev() {
   if [ -n "$DEV" ]; then
     kill -- -"$DEV" 2>/dev/null || kill "$DEV" 2>/dev/null
@@ -27,7 +27,7 @@ stop_dev() {
   fi
   if [ -n "$STATE" ] && [ -d "$STATE" ]; then rm -rf "$STATE"; fi; STATE=""
 }
-cleanup() { stop_dev; if [ -n "$GH" ]; then kill "$GH" 2>/dev/null; GH=""; fi; if [ -n "$GG" ]; then kill "$GG" 2>/dev/null; GG=""; fi
+cleanup() { stop_dev; if [ -n "$GH" ]; then kill "$GH" 2>/dev/null; GH=""; fi; if [ -n "$GG" ]; then kill "$GG" 2>/dev/null; GG=""; fi; if [ -n "$FW" ]; then kill "$FW" 2>/dev/null; FW=""; fi
   rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar /tmp/djas-phr-*.jar /tmp/djas-shr-*.jar /tmp/djas-r2-*.jar; }
 trap cleanup EXIT
 trap 'echo; echo "Stopped."; exit 130' INT TERM
@@ -42,10 +42,10 @@ start_dev() { local log=$1; shift
   return 1
 }
 
-echo "Step 1 of $N: checks + fake GitHub"
+echo "Step 1 of $N: checks + fake GitHub, Google and web"
 [ -x "$W" ] || { echo "FAILED: wrangler not installed (npm install in $ROOT)"; exit 1; }
 CFG="$ROOT/wrangler.jsonc"; [ -f "$CFG" ] || CFG="$ROOT/wrangler.example.jsonc"   # a local run needs no real account ids
-if grep -q '"DEV_SQL"\|"DEV_LINKS"' "$CFG"; then echo "FAILED: DEV_ flags in $(basename "$CFG") (they must only come from this script)"; exit 1; fi
+if grep -q '"DEV_SQL"\|"DEV_LINKS"\|"WEB_FAKE"' "$CFG"; then echo "FAILED: DEV_ flags in $(basename "$CFG") (they must only come from this script)"; exit 1; fi
 if grep -q '"remote"' "$CFG"; then echo "FAILED: $(basename "$CFG") has a remote binding; tests must only use local data"; exit 1; fi
 if [ -f "$ROOT/.dev.vars" ] && grep -q '^DEV_SQL=' "$ROOT/.dev.vars"; then echo "FAILED: DEV_SQL in .dev.vars (this script makes its own key)"; exit 1; fi
 node --check "$ROOT/src/worker.js" || { echo "FAILED: worker.js doesn't parse"; exit 1; }
@@ -57,7 +57,11 @@ GGP=$(free_port); node "$ROOT/scripts/fake-google.mjs" "$GGP" > "$OUTD/fake-goog
 for i in $(seq 1 20); do curl -s -m 2 -o /dev/null "http://127.0.0.1:$GGP/__hits/x" && break; sleep 0.25; done
 curl -s -m 2 -o /dev/null "http://127.0.0.1:$GGP/__hits/x" || { echo "FAILED: fake Google didn't start"; exit 1; }
 echo "  ok  fake Google + Gravatar on $GGP"
-GOOGLE_VARS=(--var "GOOGLE_API:http://127.0.0.1:$GGP" --var "GRAVATAR_API:http://127.0.0.1:$GGP" --var GOOGLE_CLIENT_ID:test-client.apps.googleusercontent.com --var GOOGLE_CLIENT_SECRET:fake-secret)
+FWP=$(free_port); node "$ROOT/scripts/fake-web.mjs" "$FWP" > "$OUTD/fake-web.log" 2>&1 & FW=$!
+for i in $(seq 1 20); do curl -s -m 2 -o /dev/null "http://127.0.0.1:$FWP/__hits" && break; sleep 0.25; done
+curl -s -m 2 -o /dev/null "http://127.0.0.1:$FWP/__hits" || { echo "FAILED: fake web didn't start"; exit 1; }
+echo "  ok  fake web (sites, DNS, App Store) on $FWP"
+GOOGLE_VARS=(--var "WEB_FAKE:http://127.0.0.1:$FWP" --var "GOOGLE_API:http://127.0.0.1:$GGP" --var "GRAVATAR_API:http://127.0.0.1:$GGP" --var GOOGLE_CLIENT_ID:test-client.apps.googleusercontent.com --var GOOGLE_CLIENT_SECRET:fake-secret)
 
 TOTAL_FAIL=0; SUMMARY=()
 step=1
@@ -71,7 +75,7 @@ for s in "${SUITES[@]}"; do
   if ! node "$ROOT/scripts/dev-sql.mjs" "$B" "$ROOT/schema.sql" "$ROOT/seed/seed.sql" "$ROOT/seed/migrate-002.sql" "$ROOT/seed/status-beta.sql"; then
     echo "  FAILED: seeding"; stop_dev; TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: seeding failed"); continue; fi
   script=$s; arg=(); case $s in launch-*) script=launch; arg=("${s#launch-}");; esac
-  CLICK_SALT=devsalt STATE_DIR="$STATE" FAKE_GOOGLE="http://127.0.0.1:$GGP" ROOT="$ROOT" bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
+  CLICK_SALT=devsalt STATE_DIR="$STATE" FAKE_GOOGLE="http://127.0.0.1:$GGP" FAKE_WEB="http://127.0.0.1:$FWP" ROOT="$ROOT" bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
   ( sleep "$SUITE_LIMIT"; kill -- -"$SP" 2>/dev/null && echo "FAILED: $s took over ${SUITE_LIMIT}s, stopped" >> "$OUTD/$s.out" ) & WD=$!
   wait "$SP"; kill -- -"$WD" 2>/dev/null; kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
   pass=$(grep -c '^PASS' "$OUTD/$s.out"); fail=$(grep -cE '^FAIL|^FAILED|Traceback|test setup SQL failed' "$OUTD/$s.out"); want=$(min_pass "$s")

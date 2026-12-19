@@ -639,29 +639,33 @@ async function fetchImage(env, href, deadline) {
       try { u = new URL(loc, u); } catch { return null; }
       continue;
     }
-    if (!r.ok) { try { await r.body?.cancel(); } catch { } return null; }
-    const bytes = await readCapped(r, IMG_MAX_BYTES).catch(() => null);
-    if (!bytes) return null;
-    const kind = sniff(bytes);
-    if (!kind) return null;
-    const dim = imageSize(bytes, kind[1]);
-    if (!dim) return null;
-    return { bytes, type: kind[0], ext: kind[1], w: dim[0], h: dim[1] };
+    return imageFrom(r);
   }
   return null;
+}
+// a downloaded picture: real image bytes (sniffed, not trusted from headers), under the size cap, with a readable size
+async function imageFrom(r) {
+  if (!r.ok) { try { await r.body?.cancel(); } catch { } return null; }
+  const bytes = await readCapped(r, IMG_MAX_BYTES).catch(() => null);
+  if (!bytes) return null;
+  const kind = sniff(bytes);
+  if (!kind) return null;
+  const dim = imageSize(bytes, kind[1]);
+  if (!dim) return null;
+  return { bytes, type: kind[0], ext: kind[1], w: dim[0], h: dim[1] };
 }
 async function sha256bytes(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 // Downloads candidates in order (4 at a time), keeps real screenshots, drops repeats by content, stores each kept one.
 // Returns [{url:'/img/<hash>.<ext>', from, w, h}], at most `max`.
-async function copyImages(env, cands, store, max = MAX_SHOTS) {
+async function copyImages(env, cands, store, max = MAX_SHOTS, getter = fetchImage) {
   const deadline = Date.now() + IMG_DEADLINE_MS;
   const queue = cands.slice(0, IMG_TRIES);
   const kept = [], hashes = new Set();
   for (let i = 0; i < queue.length && kept.length < max && Date.now() < deadline; i += 4) {
     const batch = queue.slice(i, i + 4);
-    const got = await Promise.all(batch.map(c => fetchImage(env, c.url, deadline).catch(() => null)));
+    const got = await Promise.all(batch.map(c => getter(env, c.url, deadline).catch(() => null)));
     for (let j = 0; j < batch.length && kept.length < max; j++) {
       const g = got[j];
       if (!g || !bigEnough(g, fileName(batch[j].url))) continue;
@@ -853,6 +857,517 @@ async function githubInfo(env, input, { light = false, store = null, first = [] 
   };
 }
 
+
+// ---------- Website Fetch (Danny 12/19) ----------
+// The Share form's Website path: paste a link, tap Fetch, and we read that page ONCE, server side, and fill the form:
+// name, one line, more about it, screenshots (copied into R2 like GitHub pictures, never hotlinked), the page's own
+// canonical link, and GUESSES for Runs on and Free / Paid (the person checks them). Category is never guessed.
+// Nothing posts by itself: this only fills the form. App Store links (apps.apple.com) use Apple's lookup API instead.
+// Safety: https only, port 443, no logins in the link, no IP-address hosts, no local names. Every host (the page, each
+// redirect hop, each picture) is looked up first over DNS-over-HTTPS and refused if ANY address is private, local or
+// reserved. Redirects are followed by hand (4 hops max), each hop checked again. Page: first 1 MB, 8 s per hop.
+// (A Worker can't reach a private network anyway; the DNS check is the second lock, and it gives a clear message.)
+// Signed-in only (POST + same origin, like every write), rate limited per user and per IP.
+const WEB_UA = 'Mozilla/5.0 (compatible; DJAppShareBot/1.0; +https://www.djappshare.org/about)';
+const WEB_PAGE_MAX = 1024 * 1024;
+const WEB_HOPS = 4;
+const DOH = 'https://cloudflare-dns.com/dns-query';
+// Local tests only: WEB_FAKE points every outside call (pages, pictures, DNS, the App Store lookup) at scripts/fake-web.mjs
+// on 127.0.0.1. Same three locks as GITHUB_API: DEV_LINKS=1, a local SITE_URL and a 127.0.0.1 address. Never on the live site.
+const webFake = env => env.DEV_LINKS === '1' && LOCAL_SITE.test(env.SITE_URL || '') && /^http:\/\/127\.0\.0\.1:\d+$/.test(env.WEB_FAKE || '') ? env.WEB_FAKE : null;
+const webTarget = (env, u) => { const f = webFake(env); return f ? `${f}/__host/${u.hostname}${u.pathname}${u.search}` : u.toString(); };
+
+function ipv4Bad(ip) {
+  const p = String(ip).split('.');
+  if (p.length !== 4 || p.some(x => !/^\d{1,3}$/.test(x) || +x > 255)) return true;
+  const [a, b, c] = p.map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 192 && b === 88 && c === 99) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113);
+}
+function ipv6Bad(ip) {
+  let s = String(ip).toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  const v4 = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4) {   // a dotted IPv4 tail becomes two hex groups
+    if (ipv4Bad(v4[2])) return true;
+    const q = v4[2].split('.').map(Number);
+    s = v4[1] + ((q[0] << 8) | q[1]).toString(16) + ':' + ((q[2] << 8) | q[3]).toString(16);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return true;
+  const head = halves[0] ? halves[0].split(':') : [], tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && head.length !== 8) return true;
+  if (head.length + tail.length > 8 || [...head, ...tail].some(g => !/^[0-9a-f]{1,4}$/.test(g))) return true;
+  const g = [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail].map(x => parseInt(x, 16));
+  const v4of = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  if (g.slice(0, 6).every(x => x === 0)) return true;                                        // ::, ::1, old IPv4-compatible
+  if (g.slice(0, 5).every(x => x === 0) && g[5] === 0xffff) return ipv4Bad(v4of(g[6], g[7]));  // ::ffff:a.b.c.d
+  if (g[0] === 0x64 && g[1] === 0xff9b) return ipv4Bad(v4of(g[6], g[7]));                     // NAT64
+  if (g[0] === 0x2002) return ipv4Bad(v4of(g[1], g[2]));                                      // 6to4
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || g[0] >= 0xff00
+    || (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) || (g[0] === 0x100 && !g[1] && !g[2] && !g[3]);
+}
+const LOCAL_NAME = /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|arpa|test|invalid|example|onion)$/i;
+// the link itself (before any lookup): https, port 443, no login, a real dotted name, not an IP address
+function webUrlOk(u) {
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return false;
+  const h = u.hostname.toLowerCase();
+  if (!h.includes('.') || h.endsWith('.') || h.startsWith('[') || /^[\d.]+$/.test(h) || /^0x/i.test(h) || LOCAL_NAME.test(h)) return false;
+  return /^[a-z0-9.-]{1,253}$/.test(h);   // URL() already turned unicode names into xn--
+}
+// 'ok' | 'nohost' | 'private' | 'dnsfail'. One lookup per host per Fetch (cache = a Map made for that Fetch).
+function hostPublic(env, host, cache) {
+  if (!cache.has(host)) cache.set(host, (async () => {
+    const base = webFake(env) ? `${webFake(env)}/dns-query` : DOH;
+    const ask = async type => {
+      const r = await fetch(`${base}?name=${encodeURIComponent(host)}&type=${type}`, { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(4000) });
+      if (!r.ok) throw new Error('dns ' + r.status);
+      const d = await r.json();
+      if (d.Status !== 0 && d.Status !== 3) throw new Error('dns status ' + d.Status);
+      return (Array.isArray(d.Answer) ? d.Answer : []).filter(x => x && (x.type === 1 || x.type === 28)).map(x => String(x.data));
+    };
+    const ips = (await Promise.all([ask('A'), ask('AAAA')])).flat();
+    if (!ips.length) return 'nohost';
+    return ips.some(ip => ip.includes(':') ? ipv6Bad(ip) : ipv4Bad(ip)) ? 'private' : 'ok';
+  })().catch(e => { console.error('website fetch dns', host, e && e.message); return 'dnsfail'; }));
+  return cache.get(host);
+}
+const NOT_PUBLIC = 'Use the app\'s public https:// link (no local or IP addresses).';
+// GET an outside https link, following redirects by hand (every hop checked). Returns { r, url }; throws a plain message.
+async function webGet(env, href, { accept, deadline, dns }) {
+  let u;
+  try { u = new URL(href); } catch { fail(400, 'That link doesn\'t look right.'); }
+  for (let hop = 0; hop <= WEB_HOPS; hop++) {
+    if (!webUrlOk(u)) fail(400, hop ? 'That site sent us on to a link we don\'t open (not https, or a local address).' : NOT_PUBLIC);
+    const d = await hostPublic(env, u.hostname, dns);
+    if (d === 'nohost') fail(400, `Can't find ${u.hostname}. Check the link.`);
+    if (d === 'private') fail(400, hop ? 'That site sent us on to a local address. We don\'t open those.' : NOT_PUBLIC);
+    if (d === 'dnsfail') fail(502, 'Couldn\'t look up that site just now. Try again.');
+    const left = deadline - Date.now();
+    if (left < 300) fail(504, 'That site took too long to answer. Fill in the form by hand.');
+    let r;
+    try { r = await fetch(webTarget(env, u), { redirect: 'manual', headers: { 'user-agent': WEB_UA, accept, 'accept-language': 'en-US,en;q=0.8' }, signal: AbortSignal.timeout(Math.min(8000, left)) }); }
+    catch (e) { fail(504, (e && e.name === 'TimeoutError') ? 'That site took too long to answer. Fill in the form by hand.' : 'That site didn\'t answer. Check the link, or fill in the form by hand.'); }
+    if (r.status >= 300 && r.status < 400 && r.status !== 304) {
+      const loc = r.headers.get('location');
+      try { await r.body?.cancel(); } catch { }
+      if (!loc) fail(502, 'That site sent a broken redirect.');
+      try { u = new URL(loc, u); } catch { fail(502, 'That site sent a broken redirect.'); }
+      continue;
+    }
+    return { r, url: u };
+  }
+  fail(502, 'That site redirects too many times.');
+}
+// one picture for copyImages (same checks as the page; never throws)
+const webImageGetter = dns => async (env, href, deadline) => {
+  let got;
+  try { got = await webGet(env, href, { accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8', deadline, dns }); } catch { return null; }
+  const img = await imageFrom(got.r);
+  // a web page has lots of small art (badges, team photos, banners): keep pictures at least 400 x 200, and not a thin strip
+  if (!img) return null;
+  const long = Math.max(img.w, img.h), short = Math.min(img.w, img.h);
+  return long >= 400 && short >= 200 && long / short <= 4 ? img : null;
+};
+const cancelBody = async r => { try { await r.body?.cancel(); } catch { } };
+function blockedMsg(r) {
+  if (r.status === 404 || r.status === 410) return [404, 'That page wasn\'t found (404). Check the link.'];
+  if ([401, 403, 429, 503].includes(r.status) || r.headers.get('cf-mitigated')) return [422, `That site blocked our fetch (HTTP ${r.status}). Fill in the form by hand.`];
+  return [502, `That site answered with an error (HTTP ${r.status}). Try again, or fill in the form by hand.`];
+}
+async function readPage(env, href, dns) {
+  const { r, url } = await webGet(env, href, { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', deadline: Date.now() + 12000, dns });
+  if (!r.ok) { await cancelBody(r); const [st, msg] = blockedMsg(r); fail(st, msg); }
+  const ct = (r.headers.get('content-type') || '').toLowerCase();
+  if (ct && !/text\/html|application\/xhtml|text\/plain/.test(ct)) { await cancelBody(r); fail(400, 'That link is a file, not a web page. Paste the app\'s home page.'); }
+  let bytes;
+  try { bytes = await readHead(r, WEB_PAGE_MAX); } catch { fail(504, 'That site took too long to send the page. Fill in the form by hand.'); }
+  const head = new TextDecoder().decode(bytes.subarray(0, 2048));
+  const cs = (ct.match(/charset=["']?([\w-]{1,30})/) || head.match(/<meta[^<>]{0,200}charset=["']?([\w-]{1,30})/i) || [])[1];
+  let html;
+  try { html = new TextDecoder(cs || 'utf-8').decode(bytes); } catch { html = new TextDecoder('utf-8').decode(bytes); }
+  return { html, url };
+}
+
+// ---- reading the page (plain string work, every pattern bounded: the page is a stranger's) ----
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', middot: '·', bull: '•', copy: '©', reg: '®', trade: '™', laquo: '«', raquo: '»' };
+const unent = s => String(s).replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi, (m, e) => {
+  if (e[0] !== '#') return ENT[e.toLowerCase()] ?? m;
+  const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '';
+});
+const flat1 = s => unent(String(s ?? '')).replace(/[\u0000-\u001f\u007f\u200b-\u200d\ufeff]/g, ' ').replace(/\s+/g, ' ').trim();
+function attrsOf(tag) {
+  const out = {};
+  for (const m of tag.slice(0, 4000).matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]{0,40})\s*=\s*(?:"([^"]{0,3000})"|'([^']{0,3000})'|([^\s"'<>]{1,3000}))/g)) {
+    const k = m[1].toLowerCase();
+    if (!(k in out)) out[k] = unent(m[2] ?? m[3] ?? m[4] ?? '');
+  }
+  return out;
+}
+// every <tag ...> start tag (stops at the next < so a broken page can't make it scan far)
+const tagsOf = (html, name, max = 400) => [...html.matchAll(new RegExp(`<${name}\\b[^<>]{0,3000}>`, 'gi'))].slice(0, max).map(m => ({ at: m.index, a: attrsOf(m[0]) }));
+const BLOCK_RE = {};
+const RAW_TEXT = ['script', 'style', 'noscript', 'template', 'svg'];
+// drops <name>...</name> blocks (scripts, styles, nav, footer ...). Linear: each search goes forward from the last one.
+function dropBlocks(s, names) {
+  const open = new RegExp(`<(${names.join('|')})(?=[\\s/>])`, 'gi');
+  let out = '', i = 0, m;
+  while ((m = open.exec(s))) {
+    out += s.slice(i, m.index);
+    const n = m[1].toLowerCase();
+    const close = BLOCK_RE[n] || (BLOCK_RE[n] = new RegExp(`</${n}\\s*>`, 'gi'));
+    close.lastIndex = open.lastIndex;
+    const c = close.exec(s);
+    if (!c) {   // never closed: a script/style runs to the end (drop the rest); a nav/footer etc. drops only its open tag
+      if (RAW_TEXT.includes(n)) { i = s.length; break; }
+      const gt = s.indexOf('>', open.lastIndex);
+      i = gt >= 0 && gt - open.lastIndex < 3000 ? gt + 1 : open.lastIndex;
+      continue;
+    }
+    i = open.lastIndex = c.index + c[0].length;
+  }
+  return out + s.slice(i);
+}
+function dropComments(s) {
+  let out = '', i = 0;
+  for (;;) {
+    const a = s.indexOf('<!--', i);
+    if (a < 0) break;
+    out += s.slice(i, a);
+    const b = s.indexOf('-->', a + 4);
+    if (b < 0) { i = s.length; break; }
+    i = b + 3;
+  }
+  return out + s.slice(i);
+}
+const textOf = frag => flat1(frag.replace(/<br\s*\/?>/gi, ' ').replace(/<\/?(?:a|b|i|em|strong|span|code|small|mark|u|sup|sub)\b[^<>]{0,1000}>/gi, '').replace(/<[^<>]{0,1000}>/g, ' ')).replace(/\s+([.,;:!?])(?=\s|$)/g, '$1');
+// cut to `max` at the end of a sentence if one fits, else at a word, with …
+function trimTo(s, max) {
+  s = flat1(s);
+  if (s.length <= max) return s;
+  let end = -1;
+  for (const m of s.matchAll(/[.!?](?=\s|$)/g)) { if (m.index + 1 > max) break; end = m.index + 1; }
+  if (end >= Math.min(40, max / 2)) return s.slice(0, end);
+  const sp = s.lastIndexOf(' ', max - 1);
+  return s.slice(0, sp > max / 2 ? sp : max - 1).replace(/[\s,;:–—-]+$/, '') + '…';
+}
+// menu text run together ("SaleSave up to 77%DJ and ...producers.Shop"): not a sentence anyone wrote
+// (a sentence end with no space after it, or "77%DJ"; plain CamelCase like iPhone or SoundCloud is fine)
+const glued = v => /[a-z]{2}[.!?][A-Z][a-z]|\d%[A-Z]/.test(flat1(v));
+const NAME_JUNK = /^(home|home ?page|welcome|official (web ?)?site|official|index|main|start|landing|download|downloads|the app|app|apps|get started|features|overview)$/i;
+// "CrateScrape - Find music fast | Home" -> "CrateScrape". Prefers the part that matches the site's name (cratescrape.com).
+function cleanName(raw, host = '', avoid = '') {
+  const s = flat1(raw).replace(/[™®©]/g, '').replace(/^welcome to\s+/i, '').replace(/^home\s*[-|:–—·]\s*/i, '');
+  const squash = x => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const parts = s.split(/\s+[-–—|·•»:]\s+|\s*\|\s*|:\s+/).map(x => x.trim()).filter(x => x && !NAME_JUNK.test(x) && !(avoid && squash(x) === squash(avoid)));
+  if (!parts.length) return '';
+  const label = avoid ? '' : host.toLowerCase().replace(/^www\./, '').split('.')[0].replace(/[^a-z0-9]/g, '');
+  const pick = (label.length >= 3 && parts.find(x => squash(x) === label || (squash(x).includes(label) && x.length <= 40))) || parts[0];
+  if (pick.length <= 40) return pick;
+  const sp = pick.lastIndexOf(' ', 40);
+  return pick.slice(0, sp > 15 ? sp : 40).trim();
+}
+const PARA_JUNK = /cookie|©|copyright|all rights reserved|privacy policy|terms of (service|use)|subscribe|newsletter|sign up for|enable javascript|javascript is (disabled|required)|your browser|unsubscribe|captcha/i;
+// the first real paragraphs, as plain text (a list of short lines is used when there are few paragraphs)
+function aboutFrom(body, skip) {
+  const paras = [], seen = new Set(skip.filter(Boolean).map(x => x.toLowerCase().slice(0, 80)));
+  const ends = /<\/p\s*>|<p\b|<\/div\s*>|<div\b|<h[1-6]\b|<\/section|<\/li|<ul\b|<ol\b/i;
+  for (const m of [...body.matchAll(/<p\b[^<>]{0,500}>/gi)].slice(0, 120)) {
+    const from = m.index + m[0].length, slice = body.slice(from, from + 4000);
+    const e = slice.search(ends);
+    const t = textOf(e >= 0 ? slice.slice(0, e) : slice);
+    if (t.length < 50 || t.split(' ').length < 8 || PARA_JUNK.test(t)) continue;
+    const k = t.toLowerCase().slice(0, 80);
+    if (seen.has(k)) continue;
+    seen.add(k); paras.push(t);
+    if (paras.join('\n\n').length > 1000 || paras.length >= 6) break;
+  }
+  let text = paras.join('\n\n');
+  if (text.length < 300) {
+    const items = [];
+    for (const m of [...body.matchAll(/<li\b[^<>]{0,500}>/gi)].slice(0, 200)) {
+      const from = m.index + m[0].length, slice = body.slice(from, from + 1000);
+      const e = slice.search(/<\/li\s*>|<li\b|<\/ul|<\/ol/i);
+      const t = textOf(e >= 0 ? slice.slice(0, e) : slice);
+      if (t.length >= 20 && t.length <= 200 && t.split(' ').length >= 4 && !PARA_JUNK.test(t) && !items.includes(t)) items.push(t);
+      if (items.length >= 8) break;
+    }
+    if (items.length >= 3) text = [text, items.map(x => '- ' + x).join('\n')].filter(Boolean).join('\n\n');
+  }
+  if (text.length > 1500) { const cut = text.lastIndexOf('\n\n', 1500); text = cut > 400 ? text.slice(0, cut) : trimTo(text, 1500); }
+  return text.trim();
+}
+const TRACKER = /(^|\.)(facebook\.(com|net)|google-analytics\.com|googletagmanager\.com|doubleclick\.net|bing\.com|hotjar\.com|scorecardresearch\.com|quantserve\.com|t\.co|linkedin\.com|pinterest\.com|ads-twitter\.com|analytics\.[a-z.]+|pixel\.[a-z.]+|stats\.[a-z.]+)$/i;
+const PIC_JUNK = /(?<![a-z])(pixel|tracking|tracker|beacon|spacer|blank\.gif|1x1|sprites?|spinner|loader|placeholder|flags?|payments?|paypal|visa|mastercard|partners?|sponsors?|twitter|facebook|instagram|youtube|tiktok|linkedin|discord|github-mark|app-?store-badge|google-play-badge|download-on|get-it-on|qr-?code|gravatar|testimonials?|headshots?|authors?|avatars?)(?![a-z])/i;
+// picture candidates, best first: og:image / twitter:image / page data, then big pictures in the page body
+function pagePictures(meta, ldShots, imgs, base) {
+  const out = [], seen = new Set();
+  const add = (raw, from) => {
+    if (!raw || out.length >= IMG_TRIES) return;
+    let u;
+    try { u = new URL(String(raw).trim(), base); } catch { return; }
+    if (u.protocol === 'http:') u.protocol = 'https:';
+    if (u.protocol !== 'https:' || TRACKER.test(u.hostname) || /\.svgz?$|\.ico$/i.test(u.pathname)) return;
+    const name = fileName(u.toString());
+    if (from === 'page' && (JUNK_NAME.test(name) || PIC_JUNK.test(u.pathname) || (SMALL_NAME.test(name) && !/screen|shot/i.test(name)))) return;
+    u.hash = '';
+    if (seen.has(u.toString())) return;
+    seen.add(u.toString()); out.push({ url: u.toString(), from });
+  };
+  for (const k of ['og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src', 'image']) for (const v of meta[k] || []) add(v, 'social');
+  for (const v of ldShots) add(v, 'social');
+  for (const { a } of imgs) {
+    const look = `${a.class || ''} ${a.alt || ''} ${a.id || ''}`;
+    if (/\blogo\b|\bicon\b|avatar|emoji|badge/i.test(look)) continue;
+    const w = parseInt(a.width, 10), h = parseInt(a.height, 10);
+    if ((w && w < 200) || (h && h < 100)) continue;
+    let src = a['data-src'] || a['data-lazy-src'] || a['data-original'] || a.src;
+    const set = a['data-srcset'] || a.srcset;
+    if (set) {   // the widest one in srcset
+      let best = 0;
+      for (const part of set.split(/,\s+/).slice(0, 20)) {
+        const [u, d] = part.trim().split(/\s+/);
+        const n = d && /^\d+w$/.test(d) ? parseInt(d, 10) : d && /^[\d.]+x$/.test(d) ? parseFloat(d) * 1000 : 1;
+        if (u && n >= best) { best = n; src = u; }
+      }
+    }
+    if (src && !/^data:/i.test(src)) add(src, 'page');
+  }
+  return out;
+}
+// JSON-LD blocks: the app's facts when the page has them (SoftwareApplication and friends)
+function ldApps(html) {
+  const out = [];
+  for (const m of [...html.matchAll(/<script\b[^<>]{0,300}application\/ld\+json[^<>]{0,300}>/gi)].slice(0, 8)) {
+    const from = m.index + m[0].length, end = html.indexOf('</script', from);
+    if (end < 0 || end - from > 200000) continue;
+    let d; try { d = JSON.parse(html.slice(from, end)); } catch { continue; }
+    const walk = (x, depth) => {
+      if (!x || typeof x !== 'object' || depth > 4 || out.length > 10) return;
+      if (Array.isArray(x)) { x.slice(0, 30).forEach(y => walk(y, depth + 1)); return; }
+      const t = [].concat(x['@type'] || []).join(' ');
+      if (/SoftwareApplication|MobileApplication|WebApplication|VideoGame|Product/i.test(t)) out.push(x);
+      if (x['@graph']) walk(x['@graph'], depth + 1);
+    };
+    walk(d, 0);
+  }
+  return out;
+}
+const ldStr = v => typeof v === 'string' ? v : v && typeof v === 'object' && !Array.isArray(v) ? (v.url || v.contentUrl || v.name || '') : '';
+const ldList = v => (Array.isArray(v) ? v : v ? [v] : []).map(ldStr).filter(x => typeof x === 'string' && x);
+
+// ---- guesses: Runs on + Free / Paid. Shown as "guessed from the page"; the person checks them. ----
+function guessFrom(text, hrefs, ld) {
+  const t = ` ${text.toLowerCase().replace(/mac app store/g, 'macappstore')} `;
+  const links = hrefs.join(' ').toLowerCase();
+  const os = ld.map(x => ldList(x.operatingSystem).join(' ')).join(' ').toLowerCase();
+  const plat = [], why = [], also = [];
+  const P = (name, hit, reason) => { if (hit && !plat.includes(name)) { plat.push(name); why.push(`${name}: ${reason}`); } };
+  const macText = t.match(/\bmac ?os\b|\bos ?x\b|\bfor (the )?mac\b|\bmac app\b|\bmac version\b|apple silicon|\bon (your )?mac\b|macappstore|\bmac\s*(?:&|and|\/|,|\+)\s*(?:pc|windows)\b|\b(?:pc|windows)\s*(?:&|and|\/|,|\+)\s*mac\b/);
+  P('Mac', /\bmac(?:os)?\b|\bos ?x\b/.test(os) || macText || /\.dmg\b|\.pkg\b|mt=12/.test(links), /\bmac(?:os)?\b|\bos ?x\b/.test(os) ? 'the page\'s app data' : macText ? `says "${macText[0].trim()}"` : 'a Mac download link');
+  const winText = t.match(/\bwindows (?:10|11|7|8|pc|app|version|download)\b|\bfor windows\b|\bwindows\s*(?:&|and|\/|,|\+)\s*mac|mac\s*(?:&|and|\/|,|\+)\s*(?:windows|pc)\b|\b(?:mac ?os|os ?x)\s*(?:&|and|\/|,|\+)\s*windows\b|\bmicrosoft store\b/);
+  P('Windows', /windows/.test(os) || winText || /\.exe\b|\.msi\b|apps\.microsoft\.com|ms-windows-store/.test(links), /windows/.test(os) ? 'the page\'s app data' : winText ? `says "${winText[0].trim()}"` : 'a Windows download link');
+  const linText = t.match(/\blinux\b|\bubuntu\b|\bdebian\b|\bappimage\b|\bflathub\b|\bsnapcraft\b/);
+  P('Linux', /linux|ubuntu/.test(os) || linText || /\.appimage\b|\.deb\b|\.rpm\b|flathub\.org|snapcraft\.io/.test(links), /linux/.test(os) ? 'the page\'s app data' : linText ? `says "${linText[0]}"` : 'a Linux download link');
+  const iosText = t.match(/\bios\b|\biphone\b|\bipad\b|download on the app store/);
+  const iosLink = /apps\.apple\.com\/(?:[a-z]{2}\/)?app\/[^\s]*id\d+/.test(links) && !/mt=12/.test(links);
+  P('iOS', /\bios\b|iphone|ipad/.test(os) || iosText || iosLink, /\bios|iphone|ipad/.test(os) ? 'the page\'s app data' : iosText ? `says "${iosText[0]}"` : 'an App Store link');
+  const webText = t.match(/\bweb app\b|\bin (?:your|the|any) browser\b|\bbrowser[- ]based\b|\bno (?:download|install(?:ation)?) (?:needed|required)\b|\bruns (?:right )?in (?:your|the) browser\b|\bonline tool\b/);
+  P('Web', /\bweb\b|browser/.test(os) || webText, webText ? `says "${webText[0]}"` : 'the page\'s app data');
+  if (/\bandroid\b/.test(t) || /play\.google\.com\/store\/apps/.test(links) || /android/.test(os)) also.push('Android');
+
+  const price = [], pwhy = [];
+  const Q = (name, hit, reason) => { if (hit && !price.includes(name)) { price.push(name); pwhy.push(`${name}: ${reason}`); } };
+  const offers = ld.flatMap(x => [].concat(x.offers || [])).filter(o => o && typeof o === 'object').slice(0, 10);
+  const prices = offers.map(o => parseFloat(o.price ?? o.lowPrice)).filter(n => !Number.isNaN(n));
+  const freeText = t.match(/\bfree (?:download|app|to use|forever|version|plan|tier|and open[- ]source)\b|\b100% free\b|\bit'?s free\b|\bis (?:completely |totally )?free\b|\bfor free\b|\bfree!/);
+  Q('Free', prices.includes(0) || freeText, prices.includes(0) ? 'price 0 in the page\'s app data' : `says "${freeText && freeText[0]}"`);
+  const money = t.match(/[$€£]\s?(?!0(?:[.,]00)?(?!\d))\d{1,4}(?:[.,]\d{2})?(?!\d)|\b(?!0(?:[.,]00)?\s)\d{1,4}(?:[.,]\d{2})?\s?(?:usd|eur|gbp)\b/);
+  const buyText = t.match(/\bbuy now\b|\bbuy (?:it|a licen[cs]e|the app|pro)\b|\bpurchase\b|\bper (?:month|year)\b|\/(?:mo|month|yr|year)\b|\bsubscription\b|\bfree trial\b|\blicen[cs]e key\b|\bone-time (?:payment|purchase)\b/);
+  const store = links.match(/gumroad\.com|lemonsqueezy\.com|paddle\.com|fastspring\.com|payhip\.com|sellfy\.com|buy\.stripe\.com|checkout\.stripe\.com|paypal\.com\/(?:cgi-bin|checkoutnow)/);
+  Q('Paid', prices.some(n => n > 0) || money || buyText || store,
+    prices.some(n => n > 0) ? `price ${prices.find(n => n > 0)} in the page's app data` : money ? `shows ${money[0].trim()}` : store ? `a ${store[0].split('.')[0].replace(/^\w/, c => c.toUpperCase())} link` : `says "${buyText && buyText[0]}"`);
+  const repoLink = links.match(/https:\/\/(?:github\.com|gitlab\.com|codeberg\.org)\/[a-z0-9_.-]+\/[a-z0-9_.-]+/);
+  const osText = /\bopen[- ]source\b/.test(t);
+  Q('Open source', osText, repoLink ? `says open source, links ${repoLink[0].replace('https://', '')}` : 'says open source');
+  return { platforms: plat, pricing: price, hints: [...why, ...pwhy], also };
+}
+
+// ---- App Store (apps.apple.com): Apple's lookup API has the name, description, screenshots, price and platform ----
+const APPSTORE = /^\/(?:([a-z]{2})\/)?app\/(?:[^/]{0,200}\/)?id(\d{3,12})\/?$/i;
+async function appStoreInfo(env, u, dns, store) {
+  const m = u.pathname.match(APPSTORE), cc = (m[1] || 'us').toLowerCase(), id = m[2];
+  const { r } = await webGet(env, `https://itunes.apple.com/lookup?id=${id}&country=${cc}`, { accept: 'application/json', deadline: Date.now() + 10000, dns });
+  if (!r.ok) { await cancelBody(r); fail(502, 'The App Store didn\'t answer. Try again in a bit.'); }
+  let d;
+  try { d = JSON.parse(new TextDecoder().decode(await readCapped(r, 2 * 1024 * 1024) || new Uint8Array())); } catch { fail(502, 'The App Store sent something we can\'t read.'); }
+  const a = d && Array.isArray(d.results) && d.results.find(x => x && /software/.test(x.kind || x.wrapperType || ''));
+  if (!a) fail(404, 'Can\'t find that app on the App Store. Check the link.');
+  const full = flat1(a.trackName || '');
+  const split = full.split(/\s+[-–—:|]\s+|:\s+/);
+  const name = cleanName(split[0] || full);
+  let subtitle = split.length > 1 ? split.slice(1).join(' - ') : '';
+  // Apple's subtitle is only on the page (best effort, short wait; the lookup facts are enough without it)
+  try {
+    const pg = await webGet(env, `https://apps.apple.com/${cc}/app/id${id}`, { accept: 'text/html', deadline: Date.now() + 5000, dns });
+    if (pg.r.ok) {
+      const html = new TextDecoder().decode(await readHead(pg.r, 512 * 1024));
+      const bid = String(a.bundleId || '').replace(/[^A-Za-z0-9.-]/g, '');
+      const sm = html.match(/product-header__subtitle[^<>]{0,200}>\s*([^<>]{2,150}?)\s*</i)
+        || (bid ? html.match(new RegExp(`"bundleId":"${bid.replace(/\./g, '\\.')}"[^{}]{0,400}?"subtitle":"([^"\\\\]{2,150})"`)) : null);
+      if (sm) subtitle = flat1(sm[1]);
+    } else await cancelBody(pg.r);
+  } catch { }
+  const desc = String(a.description || '').replace(/\r/g, '').slice(0, 20000);
+  const firstPara = flat1(desc.split(/\n\s*\n/)[0] || '');
+  let about = desc.split(/\n\s*\n/).map(x => x.split('\n').map(l => flat1(l)).filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+  if (about.length > 1500) { const cut = about.lastIndexOf('\n\n', 1500); about = cut > 400 ? about.slice(0, cut) : trimTo(about, 1500); }
+  const mac = /mac/.test(a.kind || '');
+  const priceN = Number(a.price);
+  // Apple's lookup gives small thumbnails (320x480); the same picture at full width is the last path part swapped
+  const big = x => x.replace(/^(https:\/\/is\d-ssl\.mzstatic\.com\/image\/thumb\/.+)\/\d{2,4}x\d{0,4}[a-z]{0,4}\.(?:jpg|png|webp)$/, '$1/1290x0w.jpg');
+  const shots = [...(a.screenshotUrls || []), ...(a.ipadScreenshotUrls || [])].filter(x => typeof x === 'string').slice(0, IMG_TRIES).map(x => ({ url: big(x), from: 'appstore' }));
+  let shotMeta = [], picErr = false;
+  if (store) { try { shotMeta = await copyImages(env, shots, store, MAX_SHOTS, webImageGetter(dns)); } catch (e) { picErr = true; console.error('appstore pictures', e && e.message); } }
+  let website = `https://apps.apple.com/${cc}/app/id${id}`;
+  try { const t = new URL(String(a.trackViewUrl || '')); if (t.protocol === 'https:' && t.hostname === 'apps.apple.com' && APPSTORE.test(t.pathname)) website = `https://apps.apple.com${t.pathname}${mac ? '?mt=12' : ''}`; } catch { }
+  return {
+    kind: 'appstore', url: website, website,
+    name, name_from: 'App Store name',
+    tagline: trimTo(subtitle || firstPara, 120), tagline_from: subtitle ? 'App Store subtitle' : 'App Store description',
+    about: about === trimTo(subtitle || firstPara, 120) ? '' : about, about_from: 'App Store description',
+    builder_name: clean(a.artistName || a.sellerName, 60) || null,
+    platforms: mac ? ['Mac'] : ['iOS'],
+    pricing: Number.isNaN(priceN) ? [] : priceN > 0 ? ['Paid'] : ['Free'],
+    hints: [`${mac ? 'Mac' : 'iOS'}: ${mac ? 'Mac App Store' : 'App Store'} app`, ...(Number.isNaN(priceN) ? [] : [priceN > 0 ? `Paid: ${clean(a.formattedPrice, 20) || priceN} on the App Store` : 'Free: App Store; may sell in-app extras'])],
+    also: [], note: null,
+    shots: shotMeta.map(x => x.url), shot_meta: shotMeta,
+    ...(picErr ? { pictures_error: 'Couldn\'t copy the App Store screenshots just now. Try Fetch again, or add your own.' } : {}),
+  };
+}
+
+async function websiteInfo(env, input, { store = null } = {}) {
+  let s = clean(input, 500);
+  if (!s) fail(400, 'Paste a website link first.');
+  if (!/^[a-z][a-z0-9+.-]{0,20}:\/\//i.test(s)) s = 'https://' + s;
+  let u;
+  try { u = new URL(s); } catch { fail(400, 'That link doesn\'t look right.'); }
+  if (u.protocol === 'http:') u.protocol = 'https:';   // we only read https
+  u.hash = '';
+  const gm = u.hostname.toLowerCase().replace(/^www\./, '') === 'github.com' && u.pathname.match(/^\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})(?:\/|$)/);
+  if (gm && !/^(sponsors|orgs|topics|features|apps|marketplace|settings|login)$/i.test(gm[1])) return { github: `https://github.com/${gm[1]}/${gm[2].replace(/\.git$/, '')}` };
+  const dns = new Map();
+  if (u.hostname.toLowerCase() === 'apps.apple.com' && APPSTORE.test(u.pathname)) return appStoreInfo(env, u, dns, store);
+  const { html: raw, url } = await readPage(env, u.toString(), dns);
+  const html = dropComments(raw);
+  const headEnd = html.search(/<\/head\s*>|<body\b/i);
+  const headHtml = headEnd > 0 ? html.slice(0, headEnd) : html.slice(0, 200000);
+  const meta = {};
+  for (const { a } of tagsOf(headHtml, 'meta', 400)) {
+    const k = (a.property || a.name || a.itemprop || '').toLowerCase().trim();
+    if (k && a.content != null) (meta[k] = meta[k] || []).push(a.content);
+  }
+  const m1 = k => flat1((meta[k] || [])[0] || '');
+  let base = url;
+  const bt = tagsOf(headHtml, 'base', 1)[0];
+  if (bt && bt.a.href) { try { const b = new URL(bt.a.href, url); if (b.protocol === 'https:') base = b; } catch { } }
+  const links = tagsOf(headHtml, 'link', 200);
+  for (const { a } of links) if (/\bimage_src\b/i.test(a.rel || '') && a.href) (meta.image = meta.image || []).push(a.href);
+  const canonTag = links.find(t => /(^|\s)canonical(\s|$)/i.test(t.a.rel || '') && t.a.href);
+  const titleM = headHtml.match(/<title\b[^<>]{0,300}>([^<]{0,500})<\/title/i);
+  const title = titleM ? flat1(titleM[1]) : '';
+  const ld = ldApps(html);
+  const bodyStart = html.search(/<body\b/i);
+  const rawBody = bodyStart >= 0 ? html.slice(bodyStart) : html;
+  const body = dropBlocks(rawBody, ['script', 'style', 'noscript', 'template', 'svg', 'nav', 'footer', 'iframe', 'select', 'button']);
+  const imgBody = dropBlocks(rawBody, ['script', 'style', 'template', 'svg', 'nav', 'footer']);   // keeps <noscript>: lazy-load pages put the real <img> there
+  const visible = textOf(body.slice(0, 600000)).slice(0, 200000);
+  const hrefs = tagsOf(html, 'a', 600).map(t => t.a.href || '').filter(h => /^https?:|^\//i.test(h)).map(h => { try { return new URL(h, base).toString(); } catch { return ''; } });
+  const host = url.hostname;
+
+  // name: the page's site name, else its app data, else its title (cleaned of " - Home" and taglines)
+  let name = '', nameFrom = '';
+  for (const [v, from] of [[m1('og:site_name'), 'site name'], [m1('application-name'), 'app name tag'], [ld[0] && ldStr(ld[0].name), 'page app data'], [m1('og:title'), 'page title'], [title, 'page title'], [m1('twitter:title'), 'page title']]) {
+    const c = v ? cleanName(v, host) : '';
+    if (c) { name = c; nameFrom = from; break; }
+  }
+  // a product page deep in a company site (/products/traktor-pro-4): the page title names the app, og:site_name the company
+  if (nameFrom === 'site name' && url.pathname.replace(/\/(?:[a-z]{2}(?:-[a-z]{2})?|index\.html?)?\/?$/i, '') !== '') {
+    const t = cleanName(m1('og:title') || title, host, name);
+    if (t) { name = t; nameFrom = 'page title'; }
+  }
+  if (!name) { name = cleanName(host.replace(/^www\./, '').split('.')[0], host); nameFrom = 'site address'; name = name.charAt(0).toUpperCase() + name.slice(1); }
+  // one line: og:description > meta description > twitter > app data
+  let desc = '', descFrom = '';
+  for (const [v, from] of [[m1('og:description'), 'page description'], [m1('description'), 'page description'], [m1('twitter:description'), 'page description'], [ld[0] && ldStr(ld[0].description), 'page app data']]) {
+    if (v && v.length >= 10 && !glued(v)) { desc = flat1(v); descFrom = from; break; }
+  }
+  let about = aboutFrom(body, [desc]), aboutFrom_ = about ? 'page text' : '';
+  const readText = !!about;   // we found real paragraphs (so it's not a JavaScript-only page)
+  if (!desc) {   // every description was glued together (menu text): the first real paragraph is a better one line
+    const first = about.split('\n')[0];
+    const gl = m1('og:description') || m1('description');
+    if (first && first.length >= 30 && !first.startsWith('- ')) { desc = first; descFrom = 'page text'; about = about.slice(first.length).trim(); }
+    else if (gl) { desc = gl; descFrom = 'page description'; }
+  }
+  if (!about && desc.length > 120) { about = trimTo(desc, 1500); aboutFrom_ = 'page description'; }
+  let tagline = desc ? trimTo(desc, 120) : '';
+  if (!tagline && about) { tagline = trimTo(about.split('\n')[0].replace(/^- /, ''), 120); descFrom = 'page text'; }
+  if (about && about === tagline) { about = ''; aboutFrom_ = ''; }
+  else if (about && descFrom === 'page text' && about.startsWith(tagline)) about = about.slice(tagline.length).trim();
+
+  // the page's own address: its canonical link when it's on the same site, else where we ended up
+  let website = url.toString();
+  const canonRaw = (canonTag && canonTag.a.href) || m1('og:url');
+  if (canonRaw) {
+    try {
+      const c = new URL(canonRaw, url);
+      const bare = h => h.toLowerCase().replace(/^www\./, '');
+      if (c.protocol === 'https:' && bare(c.hostname) === bare(url.hostname) && webUrlOk(c)) { c.hash = ''; website = c.toString(); }
+    } catch { }
+  }
+  try { website = httpUrl(website); } catch { website = url.toString(); }
+
+  const ldShots = ld.flatMap(x => [...ldList(x.screenshot), ...ldList(x.image)]).slice(0, 8);
+  const cands = pagePictures(meta, ldShots, tagsOf(imgBody, 'img', 300), base);
+  let shotMeta = [], picErr = false;
+  if (store && cands.length) {
+    try { shotMeta = await copyImages(env, cands, store, MAX_SHOTS, webImageGetter(dns)); }
+    catch (e) { picErr = true; console.error('website pictures', host, e && e.message); }
+    if (!picErr && !shotMeta.length && cands.some(c => c.from === 'social')) picErr = true;   // the page names pictures, none came back (blocked downloads?)
+  }
+  const g = guessFrom(`${title} ${m1('og:title')} ${desc} ${visible}`, hrefs, ld);
+  const author = m1('author') || (ld[0] && ld[0].author && ldStr(ld[0].author)) || '';
+  const jsOnly = visible.length < 200 && !readText;
+  return {
+    kind: 'site', url: url.toString(), website,
+    name, name_from: nameFrom,
+    tagline, tagline_from: tagline ? descFrom : '',
+    about, about_from: aboutFrom_,
+    builder_name: clean(flat1(author), 60) || null,
+    platforms: g.platforms, pricing: g.pricing, hints: g.hints, also: g.also,
+    note: jsOnly ? 'This site builds its page with JavaScript, so we could only read the basics. Fill in the rest by hand.' : null,
+    shots: shotMeta.map(x => x.url), shot_meta: shotMeta,
+    ...(picErr ? { pictures_error: 'Couldn\'t copy the pictures just now. Try Fetch again, or add your own.' } : {}),
+  };
+}
+// a website app already on DJ AppShare with this link (same test as Post uses)
+async function sameSiteApp(env, website) {
+  const norm = u => { const x = u.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, ''); const as = x.match(/^apps\.apple\.com\/.*\bid(\d{3,12})\b/); return as ? 'apps.apple.com/id' + as[1] : x; };
+  const { results: same } = await env.DB.prepare("SELECT slug, website_url FROM apps WHERE source = 'website' AND website_url LIKE ?").bind('%' + norm(website).split('/')[0] + '%').all();
+  const dupe = same.find(r => r.website_url && norm(r.website_url) === norm(website));
+  return dupe ? dupe.slug : null;
+}
+async function websiteFetch(req, env, user) {
+  needUser(user);
+  const b = await body(req);
+  await rateLimit(env, 'web:' + user.id, 20, 3600, 'Too many fetches. Try again in a bit.');
+  await rateLimit(env, 'webip:' + ipOf(req), 40, 3600, 'Too many fetches from here. Try again in a bit.');
+  const info = await websiteInfo(env, b.url, { store: r2Store(env, user) });
+  if (info.website) info.already = await sameSiteApp(env, info.website);
+  return json(info);
+}
 
 // ---------- profiles (Danny 12/18): every signed-in user can set a photo, a heading, a short bio,
 // one Facebook OR Instagram link and a website. Shown on their person page and in the Built by box of apps
@@ -1311,10 +1826,8 @@ async function createApp(req, env, user) {
     if (dupe) return json({ error: 'That repo is already shared.', slug: dupe.slug }, 409);
   }
   if (f.source === 'website') {
-    const norm = u => u.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');
-    const { results: same } = await env.DB.prepare("SELECT slug, website_url FROM apps WHERE source = 'website' AND website_url LIKE ?").bind('%' + norm(f.website_url).split('/')[0] + '%').all();
-    const dupe = same.find(r => r.website_url && norm(r.website_url) === norm(f.website_url));
-    if (dupe) return json({ error: 'That app is already shared.', slug: dupe.slug }, 409);
+    const dupe = await sameSiteApp(env, f.website_url);
+    if (dupe) return json({ error: 'That app is already shared.', slug: dupe }, 409);
     if (!f.builder_name) f.builder_name = publicName(user);
   }
   let slug = slugify(f.name);
@@ -2645,6 +3158,7 @@ async function route(req, env, ctx) {
     await rateLimit(env, 'gh:' + user.id, 30, 3600, 'Too many lookups. Try again in a bit.');
     return json(await githubInfo(env, url.searchParams.get('repo'), { store: r2Store(env, user) }));
   }
+  if (p === '/api/website' && m === 'POST') return websiteFetch(req, env, user);
   if (p === '/api/upload' && m === 'POST') return upload(req, env, user);
   if (p === '/api/report' && m === 'POST') return report(req, env, user);
   if (p.startsWith('/api/admin/')) {

@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261219r2b';
+import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261219wf';
 
 const qs = new URLSearchParams(location.search);
 const editSlug = qs.get('edit');
@@ -9,8 +9,13 @@ let gh = null;           // GitHub auto-fill result
 let ghShots = [];        // [{url, from, keep}] in page order; first kept = cover
 let dragFrom = -1;
 const MAX_SHOTS = 8;
-const FROM = { readme: 'README', social: 'Preview', release: 'Release', folder: 'Repo', page: 'Page' };
+const FROM = { readme: 'README', social: 'Preview', release: 'Release', folder: 'Repo', page: 'Page', appstore: 'App Store' };
 let webShots = [];       // ['/img/...']
+const webFrom = {};      // '/img/...' -> where Website Fetch found it (uploads have none)
+let webFetched = [];     // the pictures the last Website Fetch added (a new Fetch swaps them, uploads stay)
+let webBusy = false;
+const webFilled = {};     // box id -> what the last Fetch put there (a Fetch only fills empty boxes or its own earlier fill)
+let webGuess = { platforms: [], pricing: [] };   // the last Fetch's ticks (a new Fetch swaps them; the person's own ticks stay)
 let tags = [];
 
 const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
@@ -117,8 +122,9 @@ async function doFetch() {
 
 function renderWebShots() {
   const pv = $('#pvs');
+  const mixed = new Set(webShots.map(u => webFrom[u] || 'upload')).size > 1;   // labels only when the pictures come from different places (Sloane)
   pv.innerHTML = webShots.length
-    ? webShots.map((u, i) => `<div class="pv"><img src="${esc(u)}" alt="Screenshot ${i + 1}"><button type="button" data-rm="${i}" aria-label="Remove screenshot ${i + 1}">✕</button></div>`).join('')
+    ? webShots.map((u, i) => `<div class="pv"><img src="${esc(u)}" alt="Screenshot ${i + 1}">${mixed && FROM[webFrom[u]] ? `<span class="src">${FROM[webFrom[u]]}</span>` : ''}${i === 0 && webShots.length > 1 ? '<span class="cover">Cover</span>' : ''}<button type="button" data-rm="${i}" aria-label="Remove screenshot ${i + 1}">✕</button></div>`).join('')
     : '<div class="pv" style="display:grid;place-items:center;background:repeating-linear-gradient(135deg,var(--card) 0 10px,var(--paper) 10px 20px);font:12px var(--mono);color:var(--ink-3)">none yet</div>';
   preview();
 }
@@ -132,6 +138,78 @@ async function uploadFiles(files) {
     try { const r = await api('/api/upload', { method: 'POST', body: fd }); webShots.push(r.url); renderWebShots(); }
     catch (x) { $('#uperr').textContent = x.message; }
   }
+}
+
+// Website Fetch (Danny 12/19): the server reads the page once and sends back what it found. We fill the boxes,
+// add its pictures (already copied to DJ AppShare), and tick our guesses for Runs on and price. Nothing posts.
+const pullFrom = (id, txt) => { const el = $(id); el.textContent = txt ? 'from ' + txt : ''; el.hidden = !txt; };
+function guessLine(id, picks, hints, extra = '') {
+  const el = $(id);
+  const why = hints.filter(h => picks.some(p => h.startsWith(p + ':')));
+  if (!why.length && !extra) { el.hidden = true; el.innerHTML = ''; return; }
+  el.innerHTML = (why.length ? `Guessed from the page: ${why.map(h => { const i = h.indexOf(':'); return `<b>${esc(h.slice(0, i))}</b> (${esc(h.slice(i + 1).trim())})`; }).join(', ')}. Check it.` : '') + (extra ? ` ${esc(extra)}` : '');
+  el.hidden = false;
+}
+// fills a box only if it's empty or still holds the last Fetch's text: never over what the person typed
+function fillBox(id, val, fromId, from) {
+  const el = $(id), now = el.value.trim();
+  const mine = !now || now === webFilled[id];
+  if (val && mine) { el.value = val; webFilled[id] = val; }
+  if (fromId && mine) pullFrom(fromId, val ? from : '');
+  if (fromId && !mine) pullFrom(fromId, '');   // the person's own words: no "from" label
+  return val && mine;
+}
+function fillWeb(r) {
+  if (r.website) $('#wurl').value = r.website;
+  const kept = [];
+  if (r.name && !fillBox('#wname', r.name, '#wname-from', r.name_from)) kept.push('name');
+  if (r.tagline && !fillBox('#wshort', r.tagline, '#wshort-from', r.tagline_from)) kept.push('one line');
+  if (r.about && !fillBox('#wlong', r.about, '#wlong-from', r.about_from)) kept.push('more about it');
+  $('#wlong-opt').hidden = !$('#wlong-from').hidden;   // "optional" until a Fetch filled it
+  if (r.builder_name && r.kind === 'appstore') fillBox('#wby', r.builder_name);
+  // the person's own uploads stay first; this Fetch's pictures replace the last Fetch's, up to the 8 max
+  const got = (r.shot_meta || (r.shots || []).map(url => ({ url }))).map(m => { webFrom[m.url] = m.from; return m.url; });
+  const own = webShots.filter(u => !webFetched.includes(u) && !got.includes(u));
+  const room = Math.max(0, MAX_SHOTS - own.length);
+  if (got.length > room) toast(`${MAX_SHOTS} screenshots max: kept your ${own.length} and the first ${room} from the page.`);
+  webFetched = got.slice(0, room);
+  webShots = [...own, ...webFetched];
+  renderWebShots();
+  // guesses: the last Fetch's ticks are swapped for this Fetch's; ticks the person made stay
+  for (const k of ['platforms', 'pricing']) {
+    const next = r[k] || [];
+    setPicked(k, [...new Set([...picked(k).filter(v => !webGuess[k].includes(v)), ...next])]);
+    webGuess[k] = [...next];
+  }
+  if (kept.length) toast(`Kept what you typed in: ${kept.join(', ')}.`);
+  const also = (r.also || []).length ? `It also mentions ${r.also.join(', ')} (not a choice here yet).` : '';
+  guessLine('#platguess', r.platforms || [], r.hints || [], also);
+  guessLine('#priceguess', r.pricing || [], r.hints || []);
+  const where = r.kind === 'appstore' ? 'the App Store' : 'the page';
+  $('#wfoundtxt').textContent = `Filled in from ${where}${got.length ? ` (${got.length} screenshot${got.length === 1 ? '' : 's'})` : ' (no screenshots found: add your own)'}. Check it and edit anything below.`;
+  $('#wfound').hidden = false;
+  const notes = [];
+  if (r.already) notes.push(`This app is already on DJ AppShare. <a href="/app/${esc(r.already)}">See its page</a>`);
+  if (r.note) notes.push(esc(r.note));
+  $('#wnote').innerHTML = notes.join('<br>'); $('#wnote').hidden = !notes.length;
+  if (r.pictures_error) toast(r.pictures_error);
+  stagger($$('.src-web .field'), { step: 35 });
+  preview();
+}
+async function doWebFetch() {
+  if (webBusy) return;
+  const link = $('#wurl').value.trim();
+  $('#wfetcherr').textContent = ''; $('#wnote').hidden = true;
+  if (!link) { $('#wfetcherr').textContent = 'Paste a website link first.'; return; }
+  if (!requireUser()) return;
+  const btn = $('#wfetch'); btn.disabled = true; btn.textContent = 'Fetching…'; webBusy = true;
+  try {
+    const r = await api('/api/website', { method: 'POST', body: { url: link } });
+    if (r.github) {   // a GitHub repo: the GitHub path fills more (stars, release, Built by)
+      setSrc('github'); $('#repo').value = r.github; toast('That\'s a GitHub repo, so we used the GitHub form.'); doFetch();
+    } else fillWeb(r);
+  } catch (x) { $('#wfetcherr').textContent = x.message; $('#wfound').hidden = true; }
+  btn.disabled = false; btn.textContent = 'Fetch'; webBusy = false;
 }
 
 function signedLine() {
@@ -171,6 +249,9 @@ function wire() {
   $('#pick-gh').onclick = () => setSrc('github');
   $('#pick-web').onclick = () => setSrc('website');
   $('#fetch').onclick = doFetch;
+  $('#wfetch').onclick = doWebFetch;
+  $('#wurl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doWebFetch(); } });
+  $('#wurl').addEventListener('paste', () => setTimeout(() => { if (/^\s*https?:\/\/[^\s/]+\.[a-z]{2,}/i.test($('#wurl').value)) doWebFetch(); }, 0));   // full links only
   $('#repo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doFetch(); } });
   $('#repo').addEventListener('paste', () => setTimeout(() => { if (/github\.com\/[^/]+\/[^/\s]+/.test($('#repo').value)) doFetch(); }, 0));
   wireRadio($('#status'), () => preview());
@@ -205,7 +286,7 @@ function wire() {
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); uploadFiles(e.dataTransfer.files); });
-  $('#pvs').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { webShots.splice(+b.dataset.rm, 1); renderWebShots(); } });
+  $('#pvs').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { const [out] = webShots.splice(+b.dataset.rm, 1); webFetched = webFetched.filter(u => u !== out); renderWebShots(); } });
   $('#form').addEventListener('submit', submit);
   document.addEventListener('named', signedLine);
 }

@@ -1256,3 +1256,10 @@ html[data-fun="on"] .histpage > :not(.revs) {
 .builtby .bbhandle { font-family: var(--mono); font-size: 13px; color: var(--ink-2); }
 .menu .pop small.whohead { display: grid; gap: 2px; }
 .menu .pop small.whohead b { color: var(--ink); font-size: 13px; font-family: var(--mono); font-weight: 600; }
+/* ===== Website Fetch (Danny 12/19): the Website path's Fetch row, what we filled, and our guesses ===== */
+.fetchnote { margin: 8px 0; font-size: 13px; line-height: 1.45; color: var(--ink-2); background: var(--beta-wash); border-left: 3px solid var(--beta); padding: var(--s2) var(--s3); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.fetchnote a { color: var(--ink); font-weight: 600; }
+.field .guess { font-size: 13px; color: var(--ink-2); }
+.field .guess b { font-weight: 600; color: var(--ink); }
+.drop .pvs .pv .cover { position: absolute; left: 4px; bottom: 4px; padding: 1px 6px; border-radius: 999px; font: 600 10px/16px var(--mono); background: var(--accent); color: var(--accent-ink); }
+.drop .pvs .pv .src { position: absolute; left: 4px; top: 4px; padding: 1px 6px; border-radius: 999px; font: 500 9px/15px var(--mono); background: rgba(0,0,0,.72); color: #fff; }

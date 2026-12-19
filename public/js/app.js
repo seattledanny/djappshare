@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261219r2b';
-import { openEditor } from './edit.js?v=20261219r2b';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261219wf';
+import { openEditor } from './edit.js?v=20261219wf';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;

@@ -6,12 +6,12 @@
 <title>Share an app — DJ AppShare</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<script src="/js/theme.js?v=20261219r2b"></script>
+<script src="/js/theme.js?v=20261219wf"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/style.css?v=20261219r2b">
-<script type="module" src="/js/submit.js?v=20261219r2b"></script>
+<link rel="stylesheet" href="/style.css?v=20261219wf">
+<script type="module" src="/js/submit.js?v=20261219wf"></script>
 </head>
 <body>
 <header class="top"></header>
@@ -85,24 +85,30 @@
       <div class="src-web">
         <div class="field">
           <label for="wurl">Website link</label>
-          <input id="wurl" type="url" inputmode="url" placeholder="https://yourapp.com">
-          <span class="hint">Where people get the app or try it.</span>
+          <div class="fetchrow">
+            <input id="wurl" type="url" inputmode="url" placeholder="https://yourapp.com" autocomplete="off">
+            <button class="btn" type="button" id="wfetch">Fetch</button>
+          </div>
+          <span class="hint" id="wurlhint">Where people get the app or try it. Tap Fetch and we fill in what the page says. App Store links work too.</span>
+          <span class="found" id="wfound" hidden><svg width="14" height="14"><use href="#check"/></svg><span id="wfoundtxt">Filled in from the page. Check it and edit anything below.</span></span>
+          <p class="formerr" id="wfetcherr"></p>
+          <p class="fetchnote" id="wnote" hidden></p>
         </div>
         <div class="field">
-          <label for="wname">App name</label>
+          <label for="wname">App name <span class="pulled" id="wname-from" hidden></span></label>
           <input id="wname" maxlength="40">
         </div>
         <div class="field">
-          <label for="wshort">One line about it</label>
+          <label for="wshort">One line about it <span class="pulled" id="wshort-from" hidden></span></label>
           <input id="wshort" maxlength="120">
           <span class="count" id="wshortcount">0 / 120</span>
         </div>
         <div class="field">
-          <label for="wlong">More about it <span class="hint" style="font-weight:400">optional</span></label>
+          <label for="wlong">More about it <span class="hint" style="font-weight:400" id="wlong-opt">optional</span><span class="pulled" id="wlong-from" hidden></span></label>
           <textarea id="wlong" rows="4" maxlength="2000"></textarea>
         </div>
         <div class="field">
-          <label for="file">Screenshot <span class="hint" style="font-weight:400">1 to 4, PNG, JPG or WebP, under 3 MB</span></label>
+          <label for="file">Screenshots <span class="hint" style="font-weight:400" id="wshots-hint">up to 8, PNG, JPG or WebP, under 3 MB · first = cover</span></label>
           <div class="drop" id="drop">
             <div class="pvs" id="pvs"><div class="pv" style="display:grid;place-items:center;background:repeating-linear-gradient(135deg,var(--card) 0 10px,var(--paper) 10px 20px);font:12px var(--mono);color:var(--ink-3)">none yet</div></div>
             <div><b>Drop images here</b> or <label for="file" class="linkbtn" style="font-size:inherit;color:var(--ink)">choose files</label>
@@ -126,6 +132,7 @@
           <button class="tag" type="button" aria-pressed="false">Open source</button>
         </div>
         <span class="hint">Pick all that fit.</span>
+        <span class="guess" id="priceguess" hidden></span>
       </div>
 
       <div class="field">
@@ -137,6 +144,7 @@
           <button class="tag" type="button" aria-pressed="false">Web</button>
           <button class="tag" type="button" aria-pressed="false">iOS</button>
         </div>
+        <span class="guess" id="platguess" hidden></span>
       </div>
 
       <div class="field">
