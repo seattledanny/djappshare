@@ -781,8 +781,8 @@ html:root[data-fun="on"] {
   --focus: #fe8019;      /* orange focus ring */
   --sans: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
-  --rain: #504945;       /* dim warm grey glyphs (Sw1tcher title rain) */
-  --rain-head: #7c6f64;  /* slightly brighter leading glyph */
+  --rain: #7c6f64;       /* warm grey glyphs, visible but calm (Danny 12/18: was too faint) */
+  --rain-head: #d5c4a1;  /* bright cream leading glyph */
   background: var(--paper);
 }
 html[data-fun="on"] body { background: transparent; font-size: 15px; letter-spacing: -0.01em; }

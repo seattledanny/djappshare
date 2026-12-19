@@ -354,8 +354,8 @@ const Rain = (() => {
     for (let i = 0; i < cols.length; i += step) {
       const y = cols[i];
       if (y >= 0) {
-        x.globalAlpha = 0.3; x.fillStyle = body; x.fillText(pick(), i * fs, (y - 1) * fs);
-        x.globalAlpha = 0.45; x.fillStyle = head; x.fillText(pick(), i * fs, y * fs);
+        x.globalAlpha = 0.55; x.fillStyle = body; x.fillText(pick(), i * fs, (y - 1) * fs);
+        x.globalAlpha = 0.8; x.fillStyle = head; x.fillText(pick(), i * fs, y * fs);
       }
       cols[i] = (y * fs > H && Math.random() > 0.975) ? Math.floor(Math.random() * -20) : y + 1;
     }

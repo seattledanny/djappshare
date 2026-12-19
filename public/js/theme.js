@@ -37,7 +37,7 @@
   } catch (e) { root.setAttribute('data-fun', 'on'); }
   var rm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   var seen = false;
-  try { seen = sessionStorage.getItem('djas-intro') === '1'; } catch (e) {}
+  // Danny 12/18: play the intro on every page load (was once per visit).
   if (!rm && !seen) root.classList.add('intro-pending');
   // Safety: never leave the page hidden if a script fails or the data is slow. If it fires, count the
   // intro as seen, so a page that never calls intro() hides at most once per visit.
