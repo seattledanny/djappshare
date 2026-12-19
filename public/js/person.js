@@ -1,6 +1,6 @@
 // One person: who they are, apps built (claimed), apps added, recent edits. Nothing social: no follows, no follower counts.
-import { $, boot, esc, betaBadge, safeUrl, host, fmtDate, ago, UP, ghStats, intro, openProfile } from './common.js?v=20261219sh';
-import { who, personUrl, num, plural } from './lbrows.js?v=20261219sh';
+import { $, boot, esc, betaBadge, safeUrl, host, fmtDate, ago, UP, ghStats, intro, openProfile } from './common.js?v=20261219rc';
+import { who, personUrl, num, plural } from './lbrows.js?v=20261219rc';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 let d;

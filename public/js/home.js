@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats, intro } from './common.js?v=20261219sh';
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats, intro } from './common.js?v=20261219rc';
 
 const PAGE = 20;
 const TAG_MAX = 24;   // sidebar tag list cap

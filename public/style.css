@@ -1159,3 +1159,69 @@ html[data-fun="on"] .scrim .dialog, html[data-fun="on"] #profbox .pfrow { backgr
 html[data-fun="on"] .phero { text-shadow: 0 0 6px var(--paper), 0 0 2px var(--paper); }
 .phero .plinks { column-gap: 16px; }   /* rain's tighter spacing scale left "@handle" touching "On DJ AppShare since" */
 #profbox .pfrow { border-top: 1px solid var(--line); box-shadow: 0 -8px 12px -8px rgb(0 0 0 / .35); }
+
+/* ===== Rain clarity v2 (Sloane, 2026-12-19) =====
+   Danny: v1 (.94 fill, 8px blur) was too solid. The NEW boxes now match the boxes already on the site:
+   the same --card fill (rgb(40 40 40 / .82)) and the same small 2px blur the site already uses on .panel
+   and the filter tags. Existing boxes are NOT changed (no --card override, no new blur on them).
+   RAIN MODE ONLY (html[data-fun="on"]). Light and dark themes untouched.
+   Paste at the very END of public/style.css (it must come after the 12/18 rain rules). */
+
+/* 1) NEW boxes, same style as the site's existing boxes: --card fill (.82), 1px line, radius, 2px blur */
+html[data-fun="on"] .phero,
+html[data-fun="on"] .pcols > .sec,
+html[data-fun="on"] .grp,
+html[data-fun="on"] .revs {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+/* Person page: header card, Apps built, Recent edits */
+html[data-fun="on"] .phero { padding: var(--s5); margin: var(--s2) 0 var(--s5); }
+html[data-fun="on"] .pcols > .sec { padding: var(--s4) var(--s5) var(--s2); }
+html[data-fun="on"] .pcols > .sec .mini:last-child,
+html[data-fun="on"] .pcols > .sec .edits li:last-child { border-bottom: 0; }
+
+/* People page: each letter group is one box */
+html[data-fun="on"] .grp { padding: var(--s3) var(--s4) 0; }
+html[data-fun="on"] .grp .letter { padding-top: var(--s2); }
+html[data-fun="on"] .grp .prow:last-child,
+html[data-fun="on"] .grp li:last-child .prow { border-bottom: 0; }
+
+/* Page history: the version list is one box */
+html[data-fun="on"] .revs { padding: 0 var(--s4); }
+html[data-fun="on"] .revs > li:last-child { border-bottom: 0; }
+
+/* 2) page titles and short lines that sit straight on the rain (no box): a soft, borderless dark pool
+      behind them (feathered edge, like the home headline), so glyphs never cross the words */
+html[data-fun="on"] .crumb,
+html[data-fun="on"] .lbhead,
+html[data-fun="on"] .azbar,
+html[data-fun="on"] .histpage > :not(.revs) {
+  background: rgb(29 32 33 / .82);
+  box-shadow: 0 0 16px 10px rgb(29 32 33 / .82);
+  border-radius: var(--r);
+}
+
+/* phones: a little less padding inside the new boxes */
+@media (max-width: 480px) {
+  html[data-fun="on"] .phero { padding: var(--s4); }
+  html[data-fun="on"] .pcols > .sec { padding: var(--s3) var(--s4) var(--s1, 4px); }
+}
+
+/* 3) FALLBACK ONLY: no backdrop-filter support, or the user asked for less transparency -> solid panels */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html:root[data-fun="on"] { --card: rgb(40 40 40); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html:root[data-fun="on"] { --card: rgb(40 40 40); }
+}
+
+/* 12/19 phone fix: person page app rows. Meta items (category · Claimed · ★ 0 · GitHub ↗) each stay
+   in one piece and wrap as whole items; stars no longer forced onto a line of their own. */
+.pcols .mini .byline > * { white-space: nowrap; }
+@media (max-width: 820px) {
+  .pcols .mini .byline .ghs { flex-basis: auto; margin-top: 0; }
+  .pcols .mini .byline .ghs::before { content: '·'; margin: 0 10px; }
+}

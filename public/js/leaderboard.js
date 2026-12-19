@@ -1,6 +1,6 @@
 // Leaderboard dashboard (C): period switch, 3 panels, top 5 each. State lives in the URL (?period=&by=).
-import { $, api, boot, esc, intro } from './common.js?v=20261219sh';
-import { readState, stateQuery, periodSeg, modeSeg, wireSegs, markSegs, rowFor, HOW, emptyLine, PERIOD_WORDS } from './lbrows.js?v=20261219sh';
+import { $, api, boot, esc, intro } from './common.js?v=20261219rc';
+import { readState, stateQuery, periodSeg, modeSeg, wireSegs, markSegs, rowFor, HOW, emptyLine, PERIOD_WORDS } from './lbrows.js?v=20261219rc';
 
 let introDone = false;
 const firstPaint = () => { if (!introDone) { introDone = true; intro(); } };
