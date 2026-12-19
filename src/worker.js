@@ -306,45 +306,283 @@ function b64utf8(b64) {
   return new TextDecoder().decode(bytes);
 }
 
+// README pictures, in page order: markdown ![](...) and HTML <img>. Relative paths resolve against the README's own
+// folder at the default branch (raw.githubusercontent.com). Returns candidates; nothing is downloaded here.
+const fileName = href => { try { return decodeURIComponent(new URL(href).pathname.split('/').pop() || ''); } catch { return ''; } };
+const README_MAX = 200 * 1024;      // README text we look at (all regexes below are bounded too)
+const README_PICS = 10;              // README candidates at most, so releases + folders still get a turn
+const encPath = p => p.split('/').map(encodeURIComponent).join('/');
 function readmeImages(md, owner, name, branch, dir) {
+  md = md.slice(0, README_MAX);
   const found = [];
-  const add = raw => {
-    let src = raw.trim().replace(/^<|>$/g, '');
-    if (!src || src.startsWith('data:')) return;
+  const add = (raw, attrs = '') => {
+    let src = raw.trim().replace(/^<|>$/g, '').replace(/&amp;/g, '&');
+    if (!src || src.startsWith('data:') || src.startsWith('#')) return;
     try {
       let u;
       if (/^https?:\/\//i.test(src)) u = new URL(src);
+      else if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(src)) return;
       else {
-        const root = `https://raw.githubusercontent.com/${owner}/${name}/${branch}/`;
-        u = new URL(src.replace(/^\/+/, ''), src.startsWith('/') || !dir ? root : `${root}${dir}/`);
+        const root = `https://raw.githubusercontent.com/${owner}/${name}/${encodeURIComponent(branch)}/`;
+        u = new URL(src.replace(/^\/+/, ''), src.startsWith('/') || !dir ? root : `${root}${encPath(dir)}/`);
       }
+      if (u.protocol === 'http:' && (u.hostname === 'github.com' || u.hostname.endsWith('.githubusercontent.com'))) u.protocol = 'https:';
       // github.com/o/r/blob/branch/path -> raw
       const bm = u.hostname === 'github.com' && u.pathname.match(/^\/([^/]+)\/([^/]+)\/(?:blob|raw)\/(.+)$/);
       if (bm) u = new URL(`https://raw.githubusercontent.com/${bm[1]}/${bm[2]}/${bm[3]}`);
+      u.hash = '';
+      if (!imgUrlOk(u)) return;
       const href = u.toString();
-      if (u.protocol !== 'https:') return;
-      if (!SHOT_HOSTS.includes(u.hostname)) return;
-      if (/shields\.io|badge|travis-ci|codecov|\.svg(\?|$)/i.test(href)) return;
-      if (u.hostname === 'github.com' && !u.pathname.startsWith('/user-attachments/')) return;
-      if (!found.includes(href)) found.push(href);
+      const file = fileName(href);
+      if (/shields\.io|travis-ci|codecov|circleci|coveralls/i.test(href) || /\.svg$/i.test(u.pathname) || JUNK_NAME.test(file)) return;
+      // <img width="40"> = an icon; skip it before downloading anything (a % width says nothing about pixels)
+      const wa = attrs.match(/(?:^|\s)width\s*=\s*["']?(\d+)(%|px)?/i), ha = attrs.match(/(?:^|\s)height\s*=\s*["']?(\d+)(%|px)?/i);
+      if ((wa && wa[2] !== '%' && +wa[1] < 200) || (ha && ha[2] !== '%' && +ha[1] < 100)) return;
+      if (!found.some(c => c.url === href) && found.length < README_PICS) found.push({ url: href, from: 'readme' });
     } catch { /* skip */ }
   };
-  for (const m of md.matchAll(/!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)/g)) add(m[1]);
-  for (const m of md.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
-  return found.slice(0, 6);
+  const hits = [];
+  for (const m of md.matchAll(/!\[[^\]\n]{0,300}\]\(\s{0,5}(<[^>\n]{1,2000}>|[^)\s]{1,2000})/g)) hits.push([m.index, m[1], '']);
+  for (const m of md.matchAll(/<img\b([^>]{0,1000}?)(?:\s)src\s*=\s*(?:"([^"]{1,2000})"|'([^']{1,2000})'|([^\s>"']{1,2000}))([^>]{0,1000})>/gi)) hits.push([m.index, m[2] || m[3] || m[4], ' ' + m[1] + ' ' + m[5]]);
+  hits.sort((x, y) => x[0] - y[0]).forEach(([, src, attrs]) => add(src, attrs));
+  return found;
+}
+
+// ---------- GitHub pictures (Danny, 12/18) ----------
+// On the Share form's Fetch, on Claim, and on the builder's / a moderator's "Refresh from GitHub" (never the daily
+// stats refresh) we gather every picture a repo shows: README images, the repo's own social preview, image files on
+// the latest release, and image files in the usual folders. Badges, icons, logos, tiny images and repeats are
+// dropped, and up to MAX_SHOTS are COPIED into R2 as /img/<content hash>. Pages never hotlink GitHub.
+const MAX_SHOTS = 8;
+const IMG_MAX_BYTES = 5 * 1024 * 1024;
+const IMG_TRIES = 16;               // downloads per fetch, at most
+const IMG_DEADLINE_MS = 20000;      // stop starting new downloads after this
+const IMG_FOLDERS = ['screenshots', 'screenshot', 'screens', 'docs', 'doc', 'assets', 'images', 'image', 'img', 'media', '.github'];
+const IMG_EXT = /\.(png|jpe?g|webp|gif)$/i;
+// We only ever download from GitHub's own hosts (every redirect hop is checked again). On github.com itself only
+// release files, raw files and README attachments.
+const IMG_HOSTS = ['raw.githubusercontent.com', 'user-images.githubusercontent.com', 'private-user-images.githubusercontent.com',
+  'camo.githubusercontent.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'repository-images.githubusercontent.com'];
+const GH_IMG_PATH = /^\/(?:user-attachments\/assets\/[A-Za-z0-9-]{8,64}|[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/(?:raw|releases\/download)\/[^?#]+)$/;
+const JUNK_NAME = /badge|shields?\b|favicon|sponsor|donate|buymeacoffee|ko-?fi|paypal|patreon|made-?with|powered-?by/i;
+const SMALL_NAME = /logo|icon|avatar|emoji/i;
+function imgUrlOk(u) {
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+  if (IMG_HOSTS.includes(u.hostname)) return true;
+  return u.hostname === 'github.com' && GH_IMG_PATH.test(u.pathname);
+}
+// tests: every GitHub host is served by scripts/fake-github.mjs under /__host/<host>/<path> (same gate as ghBase)
+const ghWebUrl = (env, u) => ghBase(env) === GH_API ? u.toString() : `${ghBase(env)}/__host/${u.hostname}${u.pathname}${u.search}`;
+const GH_UA = 'djappshare (www.djappshare.org)';
+
+async function readCapped(r, cap) {
+  const len = Number(r.headers.get('content-length') || 0);
+  if (len > cap || !r.body) { try { await r.body?.cancel(); } catch { } return null; }
+  const reader = r.body.getReader();
+  const parts = []; let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > cap) { try { await reader.cancel(); } catch { } return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.byteLength; }
+  return out;
+}
+// the first `cap` bytes only (for big HTML pages: the og:image tag is in the head)
+async function readHead(r, cap) {
+  if (!r.body) return new Uint8Array();
+  const reader = r.body.getReader();
+  const parts = []; let n = 0;
+  while (n < cap) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); n += value.byteLength;
+  }
+  try { await reader.cancel(); } catch { }
+  const out = new Uint8Array(Math.min(n, cap)); let o = 0;
+  for (const p of parts) { const take = Math.min(p.byteLength, out.length - o); out.set(p.subarray(0, take), o); o += take; if (o >= out.length) break; }
+  return out;
+}
+// width x height from the file header (PNG, GIF, WebP, JPEG). null = can't tell.
+function imageSize(b, ext) {
+  const u16 = i => (b[i] << 8) | b[i + 1], u32 = i => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+  if (ext === 'png' && b.length >= 24) return [u32(16), u32(20)];
+  if (ext === 'gif' && b.length >= 10) return [b[6] | (b[7] << 8), b[8] | (b[9] << 8)];
+  if (ext === 'webp' && b.length >= 30) {
+    const t = String.fromCharCode(b[12], b[13], b[14], b[15]);
+    if (t === 'VP8 ') return [(b[26] | (b[27] << 8)) & 0x3fff, (b[28] | (b[29] << 8)) & 0x3fff];
+    if (t === 'VP8L') return [1 + (((b[22] & 0x3f) << 8) | b[21]), 1 + (((b[24] & 0x0f) << 10) | (b[23] << 2) | ((b[22] & 0xc0) >> 6))];
+    if (t === 'VP8X') return [1 + (b[24] | (b[25] << 8) | (b[26] << 16)), 1 + (b[27] | (b[28] << 8) | (b[29] << 16))];
+    return null;
+  }
+  if (ext === 'jpg') {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const m = b[i + 1];
+      if (m === 0xff) { i++; continue; }
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [u16(i + 7), u16(i + 5)];
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      i += 2 + u16(i + 2);
+    }
+  }
+  return null;
+}
+// a screenshot, not a badge / icon / logo: at least 200 px on the long side and 100 on the short side
+function bigEnough(img, name) {
+  const long = Math.max(img.w, img.h), short = Math.min(img.w, img.h);
+  if (long < 200 || short < 100) return false;
+  return !(SMALL_NAME.test(name) && long < 400);
+}
+async function fetchImage(env, href, deadline) {
+  let u;
+  try { u = new URL(href); } catch { return null; }
+  for (let hop = 0; hop < 4; hop++) {
+    if (!imgUrlOk(u)) return null;
+    const left = deadline - Date.now();
+    if (left < 500) return null;
+    let r;
+    try { r = await fetch(ghWebUrl(env, u), { redirect: 'manual', headers: { 'user-agent': GH_UA, accept: 'image/*' }, signal: AbortSignal.timeout(Math.min(8000, left)) }); }
+    catch { return null; }
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      try { await r.body?.cancel(); } catch { }
+      if (!loc) return null;
+      try { u = new URL(loc, u); } catch { return null; }
+      continue;
+    }
+    if (!r.ok) { try { await r.body?.cancel(); } catch { } return null; }
+    const bytes = await readCapped(r, IMG_MAX_BYTES).catch(() => null);
+    if (!bytes) return null;
+    const kind = sniff(bytes);
+    if (!kind) return null;
+    const dim = imageSize(bytes, kind[1]);
+    if (!dim) return null;
+    return { bytes, type: kind[0], ext: kind[1], w: dim[0], h: dim[1] };
+  }
+  return null;
+}
+async function sha256bytes(bytes) {
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+// Downloads candidates in order (4 at a time), keeps real screenshots, drops repeats by content, stores each kept one.
+// Returns [{url:'/img/<hash>.<ext>', from, w, h}], at most `max`.
+async function copyImages(env, cands, store, max = MAX_SHOTS) {
+  const deadline = Date.now() + IMG_DEADLINE_MS;
+  const queue = cands.slice(0, IMG_TRIES);
+  const kept = [], hashes = new Set();
+  for (let i = 0; i < queue.length && kept.length < max && Date.now() < deadline; i += 4) {
+    const batch = queue.slice(i, i + 4);
+    const got = await Promise.all(batch.map(c => fetchImage(env, c.url, deadline).catch(() => null)));
+    for (let j = 0; j < batch.length && kept.length < max; j++) {
+      const g = got[j];
+      if (!g || !bigEnough(g, fileName(batch[j].url))) continue;
+      const hash = await sha256bytes(g.bytes);
+      if (hashes.has(hash)) continue;
+      hashes.add(hash);
+      const key = `${hash.slice(0, 32)}.${g.ext}`;
+      try { await store(key, g.bytes, g.type); } catch (e) { console.error('picture store', key, e && e.message); continue; }
+      kept.push({ url: `/img/${key}`, from: batch[j].from, w: g.w, h: g.h });
+    }
+  }
+  return kept;
+}
+// Copies are listed in uploads with user_id 0 (so they don't count against anyone's daily upload limit). The cron
+// removes copies no page or page version uses after PICTURE_KEEP_DAYS (Share-form fetches that were never posted).
+const PICTURE_KEEP_DAYS = 7;
+const NEW_COPIES_PER_DAY = 80;   // new pictures one person can copy in a day (moderators: no cap)
+// The row goes in first, then the file, so the sweep never sees a file without a row (or removes one being re-used).
+const r2Store = (env, user) => async (key, bytes, type) => {
+  await env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) VALUES (?, 0, ?, ?) ON CONFLICT(key) DO UPDATE SET created_at = excluded.created_at WHERE uploads.user_id = 0')
+    .bind(key, type, now()).run();
+  if (await env.SHOTS.head(key)) return;
+  if (user && !user.mod) await rateLimit(env, 'ghcopy:' + user.id, NEW_COPIES_PER_DAY, DAY, 'That\'s enough new pictures for today.');
+  await env.SHOTS.put(key, bytes, { httpMetadata: { contentType: type } });
+};
+async function sweepPictures(env) {
+  let gone = 0, kept = 0, failed = 0;
+  for (let round = 0; round < 10; round++) {   // up to 500 a day
+    const { results } = await env.DB.prepare('SELECT key FROM uploads WHERE user_id = 0 AND created_at < ? ORDER BY created_at LIMIT 50').bind(now() - PICTURE_KEEP_DAYS * DAY).all();
+    if (!results.length) break;
+    for (const { key } of results) {
+      try {
+        const like = `%/img/${key}%`;
+        const used = await env.DB.prepare('SELECT EXISTS(SELECT 1 FROM apps WHERE shots LIKE ?1) OR EXISTS(SELECT 1 FROM revisions WHERE data LIKE ?1) AS u').bind(like).first('u');
+        if (used) { await env.DB.prepare('UPDATE uploads SET user_id = -1 WHERE key = ? AND user_id = 0').bind(key).run(); kept++; continue; }   // -1 = in use, kept for good
+        const del = await env.DB.prepare('DELETE FROM uploads WHERE key = ? AND user_id = 0 AND created_at < ?').bind(key, now() - PICTURE_KEEP_DAYS * DAY).run();
+        if (!del.meta.changes) continue;   // fetched again just now: keep it
+        await env.SHOTS.delete(key);
+        gone++;
+      } catch (e) {
+        failed++; console.error('sweep', key, e && e.message);
+        // move it to the back of the line so one bad key can't block the rest
+        await env.DB.prepare('UPDATE uploads SET created_at = ? WHERE key = ? AND user_id = 0').bind(now() - PICTURE_KEEP_DAYS * DAY + 3600, key).run().catch(() => { });
+      }
+    }
+    if (results.length < 50) break;
+  }
+  if (gone || failed) console.log(`pictures: removed ${gone} unused GitHub copies, ${kept} in use, ${failed} failed`);
+}
+const rawUrl = (full, branch, path) => `https://raw.githubusercontent.com/${full}/${encodeURIComponent(branch)}/${path.split('/').map(encodeURIComponent).join('/')}`;
+// The repo's own social preview (Settings > Social preview). GitHub's auto-made text card is skipped: it isn't a picture of the app.
+async function socialPreview(env, full) {
+  try {
+    const r = await fetch(ghWebUrl(env, new URL(`https://github.com/${full}`)), { redirect: 'manual', headers: { 'user-agent': GH_UA, accept: 'text/html' }, signal: AbortSignal.timeout(8000) });
+    if (r.status !== 200) { try { await r.body?.cancel(); } catch { } return null; }   // a renamed repo redirects: skip, never follow
+    const html = new TextDecoder().decode(await readHead(r, 256 * 1024));
+    const m = html.match(/<meta\b[^>]*\bproperty=["']og:image["'][^>]*\bcontent=["']([^"']+)["']/i) || html.match(/<meta\b[^>]*\bcontent=["']([^"']+)["'][^>]*\bproperty=["']og:image["']/i);
+    if (!m) return null;
+    const u = new URL(m[1].replace(/&amp;/g, '&'));
+    return u.hostname === 'repository-images.githubusercontent.com' && imgUrlOk(u) ? u.toString() : null;
+  } catch { return null; }
+}
+// image files in the usual folders (and root files named like screenshots), best names first
+async function folderImages(env, full, branch) {
+  const root = await gh(env, `/repos/${full}/git/trees/${encodeURIComponent(branch)}`).catch(() => null);
+  if (!root || !Array.isArray(root.tree)) return [];
+  const files = root.tree.filter(t => t.type === 'blob' && IMG_EXT.test(t.path) && /screen|shot|demo|preview/i.test(t.path)).map(t => ({ path: t.path, size: t.size }));
+  const dirs = root.tree.filter(t => t.type === 'tree' && IMG_FOLDERS.includes(t.path.toLowerCase()))
+    .sort((x, y) => IMG_FOLDERS.indexOf(x.path.toLowerCase()) - IMG_FOLDERS.indexOf(y.path.toLowerCase())).slice(0, 4);
+  const subs = await Promise.all(dirs.map(d => gh(env, `/repos/${full}/git/trees/${d.sha}?recursive=1`).catch(() => null)));
+  subs.forEach((t, i) => {
+    if (!t || !Array.isArray(t.tree) || t.truncated || t.tree.length > 5000) return;   // a huge folder isn't a screenshots folder
+    for (const f of t.tree) if (f.type === 'blob' && IMG_EXT.test(f.path)) files.push({ path: `${dirs[i].path}/${f.path}`, size: f.size });
+  });
+  const good = files.filter(f => (!f.size || (f.size >= 4096 && f.size <= IMG_MAX_BYTES)) && !JUNK_NAME.test(f.path) && !SMALL_NAME.test(f.path.split('/').pop()));
+  const score = p => /screen|shot|demo|preview/i.test(p) ? 0 : /\b(ui|example|gallery)\b/i.test(p) ? 1 : 2;
+  good.sort((x, y) => score(x.path) - score(y.path) || x.path.localeCompare(y.path));
+  return good.slice(0, 12).map(f => ({ url: rawUrl(full, branch, f.path), from: 'folder' }));
+}
+function releaseImages(full, release) {
+  if (!release || !Array.isArray(release.assets)) return [];
+  return release.assets.slice(0, 50).filter(x => x && IMG_EXT.test(x.name || '') && !JUNK_NAME.test(x.name) && (!x.size || x.size <= IMG_MAX_BYTES))
+    .map(x => { try { const u = new URL(x.browser_download_url); return u.hostname === 'github.com' && u.pathname.toLowerCase().startsWith(`/${full.toLowerCase()}/releases/download/`) ? { url: u.toString(), from: 'release' } : null; } catch { return null; } })
+    .filter(Boolean).slice(0, 3);
+}
+async function repoImages(env, repo, readmeCands, release, store, first = []) {
+  const full = repo.full_name, branch = repo.default_branch || 'HEAD';
+  const [social, folders] = await Promise.all([socialPreview(env, full), folderImages(env, full, branch)]);
+  const all = [...first, ...readmeCands, ...(social ? [{ url: social, from: 'social' }] : []), ...releaseImages(full, release), ...folders];
+  const seen = new Set();
+  return copyImages(env, all.filter(c => !seen.has(c.url) && seen.add(c.url)), store);
 }
 
 function readmeText(md, repoName) {
-  let s = md
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1')
-    .replace(/^\s*[*+]\s+/gm, '- ')
+  // every pattern is bounded (README text is the repo owner's, so a hostile one must not burn CPU)
+  let s = md.slice(0, README_MAX)
+    .replace(/```[\s\S]{0,20000}?```/g, '')
+    .replace(/<!--[\s\S]{0,2000}?-->/g, '')
+    .replace(/<[^<>]{0,500}>/g, '')
+    .replace(/\[!\[[^\[\]\n]{0,200}\]\([^()\s]{0,500}\)\]\([^()\s]{0,500}\)/g, '')     // badge wrapped in a link (before plain images, or it leaves "[](url)")
+    .replace(/!\[[^\[\]\n]{0,200}\]\((?:[^()\s]|\([^()\s]{0,100}\)){0,500}(?:\s{1,5}"[^"\n]{0,200}")?\s{0,5}\)/g, '')       // images (a ( ) inside the link, a "title")
+    .replace(/\[\s{0,5}\]\([^()\s]{0,500}\)/g, '')
+    .replace(/\[([^\[\]\n]{1,300})\]\([^()\s]{0,500}(?:\s{1,5}"[^"\n]{0,200}")?\)/g, '$1')
+    .replace(/`([^`\n]{1,300})`/g, '$1')
+    .replace(/\*\*([^*\n]{1,300})\*\*/g, '$1').replace(/__([^_\n]{1,300})__/g, '$1')
+    .replace(/^[ \t]{0,20}[*+][ \t]+/gm, '- ')
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
   const lines = s.split('\n').map(l => l.trim());
   const out = [];
@@ -368,7 +606,8 @@ function readmeText(md, repoName) {
   return text;
 }
 
-async function githubInfo(env, input, { light = false } = {}) {
+// light = the daily refresh (no README, no owner, no pictures). Pictures only when a `store` is given (Fetch, Claim, Refresh).
+async function githubInfo(env, input, { light = false, store = null, first = [] } = {}) {
   const { owner, name } = parseRepo(input);
   const repo = await gh(env, `/repos/${owner}/${name}`);
   if (!repo) fail(404, 'Can\'t find that repo. Is it public?');
@@ -379,14 +618,19 @@ async function githubInfo(env, input, { light = false } = {}) {
     gh(env, `/repos/${full}/releases/latest`).catch(() => null),
     light ? null : gh(env, `/users/${repo.owner.login}`).catch(() => null),
   ]);
-  let about = '', shots = [];
+  let about = '', readmeCands = [];
   if (readme && readme.content) {
     const md = b64utf8(readme.content);
     const dir = (readme.path || '').split('/').slice(0, -1).join('/');
-    shots = readmeImages(md, repo.owner.login, repo.name, repo.default_branch || 'HEAD', dir);
+    readmeCands = readmeImages(md, repo.owner.login, repo.name, repo.default_branch || 'HEAD', dir);
     about = readmeText(md, repo.name);
     const desc = (repo.description || '').trim();
     if (desc && about.toLowerCase().startsWith(desc.toLowerCase())) about = about.slice(desc.length).replace(/^[\s.:-]+/, '');
+  }
+  let shotMeta = [], picErr = false;
+  if (!light && store) {
+    try { shotMeta = await repoImages(env, repo, readmeCands, release, store, first); }
+    catch (e) { picErr = true; console.error('pictures', full, e && e.message); }   // pictures never break the repo facts
   }
   const lic = repo.license && repo.license.spdx_id && repo.license.spdx_id !== 'NOASSERTION' ? repo.license.spdx_id : (repo.license ? repo.license.name : null);
   const links = [];
@@ -409,7 +653,9 @@ async function githubInfo(env, input, { light = false } = {}) {
     license: lic,
     updated: repo.pushed_at,
     archived: !!repo.archived,
-    shots,
+    shots: shotMeta.map(x => x.url),
+    shot_meta: shotMeta,
+    ...(picErr ? { pictures_error: 'Couldn\'t read the pictures from GitHub just now. Try again in a bit.' } : {}),
     builder: {
       login: repo.owner.login,
       id: repo.owner.id,
@@ -547,17 +793,19 @@ function tagList(v) {
   }
   return out.slice(0, 5);
 }
-function shotList(v) {
+// Screenshots are our own copies (/img/...). Old pages may still link GitHub pictures (before 12/18): those links are
+// kept only when they're already on the page (`keep`), so no new hotlinks come in. Fetch / Claim / Refresh copy them.
+function shotList(v, keep = []) {
   const out = [];
   for (const s of (Array.isArray(v) ? v : [])) {
     const str = String(s || '');
-    if (/^\/img\/[a-f0-9]{32}\.(png|jpg|webp)$/.test(str)) { out.push(str); continue; }
+    if (/^\/img\/[a-f0-9]{32}\.(png|jpg|webp|gif)$/.test(str)) { out.push(str); continue; }
     try {
       const u = new URL(str);
-      if (u.protocol === 'https:' && SHOT_HOSTS.includes(u.hostname)) out.push(u.toString());
+      if (u.protocol === 'https:' && SHOT_HOSTS.includes(u.hostname) && keep.includes(u.toString())) out.push(u.toString());
     } catch { }
   }
-  return [...new Set(out)].slice(0, 4);
+  return [...new Set(out)].slice(0, MAX_SHOTS);
 }
 
 // Builds the stored fields for a new page. For GitHub apps the repo facts are read from GitHub (never trusted from the client).
@@ -570,7 +818,7 @@ async function appFields(env, b) {
     status: b.status == null || b.status === '' ? 'released' : WIKI_CHECK.status(b.status),
   };
   if (source === 'github') {
-    const info = await githubInfo(env, b.repo);
+    const info = await githubInfo(env, b.repo);   // facts only: the pictures were copied at Fetch and come in b.shots
     Object.assign(f, {
       repo: info.repo, stars: info.stars, release_tag: info.release_tag, release_date: info.release_date, license: info.license, repo_updated: info.updated,
       download_url: info.release_url || info.repo_url,
@@ -751,7 +999,7 @@ async function editApp(req, env, user, slug) {
   const locked = isBuilderOf(user, a) ? [] : lockedKeys(a);
   for (const k of Object.keys(WIKI_CHECK)) {
     if (!(k in b)) continue;
-    const v = WIKI_CHECK[k](b[k]);
+    const v = k === 'shots' ? shotList(b[k], before.shots) : WIKI_CHECK[k](b[k]);
     if (locked.includes(k) && !same(v, before[k])) fail(403, k === 'support_url' ? 'Only the builder can add a Support link. Claim the page first.'
       : k === 'status' ? 'The builder claimed this page. Only they can change Released or Beta.'
       : 'The builder claimed this page. Only they can change the Built by box and the links.');
@@ -793,7 +1041,7 @@ async function revert(req, env, user, slug) {
   for (const k of WIKI_KEYS) {
     if (!(k in target) || locked.includes(k)) continue;
     if (k === 'videos') { after.videos = Array.isArray(target.videos) ? target.videos : before.videos; continue; }
-    try { after[k] = WIKI_CHECK[k](target[k]); } catch { /* an old value that no longer passes the rules stays as it is now */ }
+    try { after[k] = k === 'shots' ? shotList(target[k], target[k]) : WIKI_CHECK[k](target[k]); } catch { /* an old value that no longer passes the rules stays as it is now */ }
   }
   fixFixed(a, before, after);
   if (!same(before.website_url, after.website_url) && !user.mod && now() - user.created_at < 7 * DAY) after.website_url = before.website_url;
@@ -862,7 +1110,41 @@ async function claim(env, user, slug) {
   if (!a.builder_github_id || Number(user.github_id) !== Number(a.builder_github_id)) fail(403, `Only the GitHub account ${a.builder_login} can claim this.`);
   const done = await env.DB.prepare('UPDATE apps SET claimed_by = ?, updated_at = ? WHERE id = ? AND claimed_by IS NULL').bind(user.id, now(), a.id).run();
   if (!done.meta.changes) fail(409, 'This app is already claimed.');
-  return json({ ok: true });
+  let shots = 0;
+  try { shots = await claimPictures(env, user, slug); } catch (e) { console.error('claim pictures', slug, e && e.message); }   // the claim stands either way
+  return json({ ok: true, shots });
+}
+// On claim: if the page has no pictures yet, or still links GitHub pictures, copy them in (old links first, then
+// everything the repo shows), as one page edit by the builder. Pages with only our own copies are left alone.
+async function claimPictures(env, user, slug) {
+  const a = await getAppRow(env, slug);
+  const before = await wikiState(env, a);
+  const hot = before.shots.filter(s => !s.startsWith('/img/'));
+  if (before.shots.length && !hot.length) return 0;
+  const info = await githubInfo(env, a.repo, { store: r2Store(env, user), first: hot.map(url => ({ url, from: 'page' })) });
+  if (!info.shots.length) return 0;                       // GitHub down or nothing found: leave the page as it is
+  // the downloads take a while: build on the NEWEST version so an edit made meanwhile isn't lost
+  await ensureBase(env, a, before);
+  const baseRev = await latestRev(env, a.id);
+  const fresh = await getAppRow(env, slug);
+  const now0 = await wikiState(env, fresh);
+  if (now0.shots.length && !now0.shots.some(s => !s.startsWith('/img/'))) return 0;   // someone fixed them meanwhile
+  const next = [...new Set([...now0.shots.filter(s => s.startsWith('/img/')), ...info.shots])].slice(0, MAX_SHOTS);
+  if (same(next, now0.shots)) return 0;
+  await saveState(env, user, fresh, baseRev, now0, { ...now0, shots: next }, 'Copied the screenshots from GitHub');
+  return next.length;
+}
+// "Refresh from GitHub" on the screenshots editor: the claimed builder or a moderator. Copies, returns the list;
+// nothing on the page changes until they press Save (a normal page edit, in the history).
+async function refreshPictures(env, user, slug) {
+  needUser(user);
+  const a = await getAppRow(env, slug);
+  if (!a || (a.hidden && !user.mod)) fail(404, 'Not found.');
+  if (a.source !== 'github' || !a.repo) fail(400, 'Only GitHub apps can pull pictures from GitHub.');
+  if (!user.mod && !(a.claimed_by && user.id === a.claimed_by)) fail(403, 'Only the builder or a moderator can refresh from GitHub.');
+  await rateLimit(env, 'ghimg:' + user.id, 10, 3600, 'Too many refreshes. Try again in a bit.');
+  const info = await githubInfo(env, a.repo, { store: r2Store(env, user) });
+  return json({ shots: info.shots, shot_meta: info.shot_meta, pictures_error: info.pictures_error });
 }
 
 async function addComment(req, env, user, slug) {
@@ -1059,6 +1341,7 @@ async function reportAlert(env, user, type, id, reason) {
 function sniff(bytes) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return ['image/png', 'png'];
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return ['image/jpeg', 'jpg'];
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return ['image/gif', 'gif'];
   if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return ['image/webp', 'webp'];
   return null;
 }
@@ -1074,14 +1357,14 @@ async function upload(req, env, user) {
   if (file.size > 3 * 1024 * 1024) fail(413, 'Images must be under 3 MB.');
   const buf = new Uint8Array(await file.arrayBuffer());
   const kind = sniff(buf);
-  if (!kind) fail(415, 'Use a PNG, JPG or WebP image.');
+  if (!kind) fail(415, 'Use a PNG, JPG, WebP or GIF image.');
   const key = `${randomToken(16)}.${kind[1]}`;
   await env.SHOTS.put(key, buf, { httpMetadata: { contentType: kind[0] } });
   await env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) VALUES (?,?,?,?)').bind(key, user.id, kind[0], now()).run();
   return json({ url: `/img/${key}` }, 201);
 }
 async function serveImage(env, key) {
-  if (!/^[a-z0-9-]{1,64}\.(png|jpg|webp)$/.test(key)) return new Response('Not found', { status: 404 });
+  if (!/^[a-z0-9-]{1,64}\.(png|jpg|webp|gif)$/.test(key)) return new Response('Not found', { status: 404 });
   const obj = await env.SHOTS.get(key);
   if (!obj) return new Response('Not found', { status: 404 });
   return new Response(obj.body, {
@@ -1522,7 +1805,7 @@ async function route(req, env) {
   if (p === '/api/github' && m === 'GET') {
     needUser(user);
     await rateLimit(env, 'gh:' + user.id, 30, 3600, 'Too many lookups. Try again in a bit.');
-    return json(await githubInfo(env, url.searchParams.get('repo')));
+    return json(await githubInfo(env, url.searchParams.get('repo'), { store: r2Store(env, user) }));
   }
   if (p === '/api/upload' && m === 'POST') return upload(req, env, user);
   if (p === '/api/report' && m === 'POST') return report(req, env, user);
@@ -1554,6 +1837,7 @@ async function route(req, env) {
     if (what === 'videos') return addVideo(req, env, user, slug);
   }
   if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/click$/)) && m === 'POST') return countClick(req, env, mm[1]);
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/github-pictures$/)) && m === 'POST') return refreshPictures(env, user, mm[1]);
   if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/revert$/)) && m === 'POST') return revert(req, env, user, mm[1]);
   if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/history$/)) && m === 'GET') return history(env, user, mm[1]);
   if ((mm = p.match(/^\/api\/comments\/(\d+)$/)) && m === 'DELETE') return deleteComment(env, user, Number(mm[1]));
@@ -1600,8 +1884,8 @@ export default {
     return res;
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env)]).then(rs => rs.forEach((r, i) => {
-      if (r.status === 'rejected') console.error(i ? 'refreshStats failed:' : 'upkeep failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
+    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env), sweepPictures(env)]).then(rs => rs.forEach((r, i) => {
+      if (r.status === 'rejected') console.error(['upkeep', 'refreshStats', 'sweepPictures'][i] + ' failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
     })));
   },
 };

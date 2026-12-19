@@ -10,9 +10,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(api roles status addons launch-rename launch-merge)   # launch-* = scripts/launch-test.sh <mode>
+SUITES=(api roles status addons pictures launch-rename launch-merge)   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 23;; addons) echo 34;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 23;; addons) echo 34;; pictures) echo 47;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
@@ -35,7 +35,7 @@ set -m   # background jobs get their own process group, so stopping wrangler als
 # start a dev server; extra --var args follow. Sets DEV, STATE, B. Returns 1 if it didn't come up.
 start_dev() { local log=$1; shift
   PORT=$(free_port); B="http://127.0.0.1:$PORT"; STATE=$(mktemp -d /tmp/djas-test-XXXXXX)
-  "$W" dev -c "$CFG" --cwd "$ROOT" --ip 127.0.0.1 --port "$PORT" --persist-to "$STATE" --show-interactive-dev-session=false \
+  "$W" dev -c "$CFG" --cwd "$ROOT" --ip 127.0.0.1 --port "$PORT" --persist-to "$STATE" --show-interactive-dev-session=false --test-scheduled \
     --var "SITE_URL:http://127.0.0.1:$PORT" --var ALERT_EMAIL:alerts@example.com "$@" > "$log" 2>&1 < /dev/null & DEV=$!
   for i in $(seq 1 120); do c=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "$B/api/me"); [ "$c" != 000 ] && return 0; kill -0 "$DEV" 2>/dev/null || break; sleep 0.5; done
   return 1

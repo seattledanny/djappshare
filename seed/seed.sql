@@ -6,7 +6,7 @@ VALUES ('cratescrape','CrateScrape','A Mac app for DJs that turns any Spotify pl
 - Missing tracks copy out as text, ready to paste anywhere.
 - Orders a set by key, tempo or energy in one pass.
 
-Mac · Serato · free forever.','website','https://cratescrape.com/','https://cratescrape.com/','Library & prep','["Serato", "Spotify", "Crates"]','["Free"]','["Mac"]','["/img/6b93700cb34cecfd3fdbf53eb7ddfd20.png"]','Danny Goldfarb','Seattle wedding DJ (waSOUND). Builds the tools he uses at his own gigs.','[{"kind": "site", "url": "https://wasound.com/"}]',1,1,1797562800,1797562800,'ok');
+Mac · Serato · free forever.','website','https://cratescrape.com/','https://cratescrape.com/','Library & prep','["Serato", "Spotify", "Crates"]','["Free"]','["Mac"]','["/img/5557f2805accb69656cce8ff32e3d8d5.png"]','Danny Goldfarb','Seattle wedding DJ (waSOUND). Builds the tools he uses at his own gigs.','[{"kind": "site", "url": "https://wasound.com/"}]',1,1,1797562800,1797562800,'ok');
 INSERT OR IGNORE INTO apps (slug,name,tagline,about,source,website_url,download_url,category,tags,pricing,platforms,shots,builder_name,builder_line,builder_links,claimed_by,shared_by,created_at,updated_at,link_status)
 VALUES ('dictat8','dictat8','Free Mac dictation. Hold a key, talk, let go: your words land at your cursor. 100% on your Mac.','dictat8 turns your voice into text in any app on your Mac. It''s fast, it gets the spelling and commas right, and nothing you say ever leaves your computer.
 

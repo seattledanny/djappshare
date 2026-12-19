@@ -20,3 +20,7 @@ DEPLOY-ADDONS.sh
 .import-github.count
 DEPLOY-STATUS.sh
 .test-results/
+# pictures copied by scripts/import-github.mjs (pushed to R2 by scripts/put-import-shots.sh)
+seed/*-shots/
+.import-github-shots/
+DEPLOY-PICTURES.sh

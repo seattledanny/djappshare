@@ -1,8 +1,7 @@
-import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats } from './common.js?v=20261218li';
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats } from './common.js?v=20261218px';
 
 const PAGE = 20;
-const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
-const PRICING = ['Free', 'Paid', 'Open source'];
+const TAG_MAX = 24;   // sidebar tag list cap
 let apps = [], categories = [];
 const qs = new URLSearchParams(location.search);
 // sorts (12/18): Top (votes), New, Most downloaded + Most stars (GitHub stats; website apps go last)
@@ -17,6 +16,8 @@ const ORDER = {
 const f = { cat: qs.get('cat') || '', tags: new Set(qs.getAll('tag')), q: qs.get('q') || '', sort: SORTS.includes(qs.get('sort')) ? qs.get('sort') : 'top', noBeta: qs.get('beta') === '0', shown: PAGE };
 
 const chipsOf = a => [...a.platforms, ...a.pricing, ...a.tags];
+// the picked tag that matches t, ignoring case (?tag=midi still lights up the MIDI chip)
+const pickedTag = t => [...f.tags].find(x => x.toLowerCase() === t.toLowerCase());
 
 function matches(a) {
   if (f.noBeta && a.status === 'beta') return false;
@@ -77,12 +78,21 @@ function renderFilters() {
     `<li><a href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : 'All'} <span>${count(c)}</span></a></li>`).join('');
   $('#mcats').innerHTML = ['', ...categories].filter(c => !c || count(c)).map(c =>
     `<a class="chip" href="/?cat=${encodeURIComponent(c)}" data-cat="${esc(c)}"${f.cat === c ? ' aria-current="true"' : ''}>${c ? esc(c) : `All ${pool.length}`}</a>`).join('');
-  const freq = {};
-  for (const a of pool) for (const t of a.tags) freq[t] = (freq[t] || 0) + 1;
-  const extra = Object.keys(freq).sort((x, y) => freq[y] - freq[x] || x.localeCompare(y)).slice(0, 8);
-  const all = [...PLATFORMS, ...extra, ...PRICING];
-  for (const t of f.tags) if (!all.includes(t)) all.push(t);
-  const html = all.map(t => `<button class="tag" type="button" data-tag="${esc(t)}" aria-pressed="${f.tags.has(t)}">${esc(t)}</button>`).join('');
+  // Sloane 12/18: only tags the listed apps really use (platforms, pricing, tags), most used first.
+  // Case-insensitive so "midi" and "MIDI" count once; the first spelling seen wins.
+  const freq = new Map();
+  for (const a of pool) {
+    const seen = new Set();   // one count per app, whatever the case
+    for (const t of chipsOf(a)) {
+      const k = t.toLowerCase(); if (seen.has(k)) continue; seen.add(k);
+      const e = freq.get(k); e ? e.n++ : freq.set(k, { t, n: 1 });
+    }
+  }
+  const all = [...freq.values()].sort((x, y) => y.n - x.n || x.t.localeCompare(y.t)).slice(0, TAG_MAX).map(e => e.t);
+  for (const t of f.tags) if (!all.some(x => x.toLowerCase() === t.toLowerCase())) all.push(t);   // keep picked ones clickable
+  // empty-safe: no tags in use (and none picked) = hide the heading and both lists
+  for (const id of ['#tagsh', '#tags', '#mtags']) $(id).hidden = !all.length;
+  const html = all.map(t => `<button class="tag" type="button" data-tag="${esc(t)}" aria-pressed="${!!pickedTag(t)}">${esc(t)}</button>`).join('');
   $('#tags').innerHTML = html;
   $('#mtags').innerHTML = html;
 }
@@ -113,7 +123,7 @@ function wire() {
     const cat = e.target.closest('[data-cat]');
     if (cat) { e.preventDefault(); f.cat = cat.dataset.cat; update(); return; }
     const tag = e.target.closest('button[data-tag]');
-    if (tag) { const t = tag.dataset.tag; f.tags.has(t) ? f.tags.delete(t) : f.tags.add(t); update(); return; }
+    if (tag) { const t = tag.dataset.tag, had = pickedTag(t); had ? f.tags.delete(had) : f.tags.add(t); update(); return; }
     const sort = e.target.closest('[data-sort]');
     if (sort) { f.sort = sort.dataset.sort; $$('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b === sort))); syncUrl(); render(); return; }
     if (e.target.closest('#hidebeta')) { f.noBeta = !f.noBeta; $('#hidebeta').setAttribute('aria-pressed', String(f.noBeta)); update(); return; }

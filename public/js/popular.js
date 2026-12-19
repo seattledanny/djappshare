@@ -1,5 +1,5 @@
 // "Most clicked" board: clicks from DJ AppShare out to each app's own links. Not downloads.
-import { $, $$, api, boot, esc, betaBadge } from './common.js?v=20261218li';
+import { $, $$, api, boot, esc, betaBadge } from './common.js?v=20261218px';
 
 const num = n => Number(n || 0).toLocaleString('en-US');
 let range = new URLSearchParams(location.search).get('range') === 'all' ? 'all' : '30';

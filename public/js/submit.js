@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge } from './common.js?v=20261218li';
+import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge } from './common.js?v=20261218px';
 
 const qs = new URLSearchParams(location.search);
 const editSlug = qs.get('edit');
@@ -6,7 +6,10 @@ const redirecting = !!editSlug && /^[a-z0-9-]{1,60}$/.test(editSlug);
 if (redirecting) location.replace(`/app/${editSlug}`); // edits happen on the page now (wiki)
 let src = location.hash === '#website' ? 'website' : 'github';
 let gh = null;           // GitHub auto-fill result
-let ghShots = [];        // [{url, keep}]
+let ghShots = [];        // [{url, from, keep}] in page order; first kept = cover
+let dragFrom = -1;
+const MAX_SHOTS = 8;
+const FROM = { readme: 'README', social: 'Preview', release: 'Release', folder: 'Repo', page: 'Page' };
 let webShots = [];       // ['/img/...']
 let tags = [];
 
@@ -25,7 +28,7 @@ function setSrc(next) {
 function values() {
   if (src === 'github') return {
     name: $('#name').value.trim(), tagline: $('#short').value.trim(), about: $('#long').value.trim(), website_url: $('#site').value.trim(),
-    shots: ghShots.filter(s => s.keep).map(s => s.url).slice(0, 4),
+    shots: ghShots.filter(s => s.keep).map(s => s.url).slice(0, MAX_SHOTS),
   };
   return {
     name: $('#wname').value.trim(), tagline: $('#wshort').value.trim(), about: $('#wlong').value.trim(), website_url: $('#wurl').value.trim(),
@@ -60,10 +63,22 @@ function addTag(raw) {
   renderTags();
 }
 
+// Every picture found on GitHub (already copied to DJ AppShare). Tick = keep. Drag (or the arrows) to reorder. First kept = cover.
 function renderGhShots() {
   const wrap = $('#shotpick');
-  if (!ghShots.length) { wrap.innerHTML = '<span class="hint">No screenshots found in the README.</span>'; return; }
-  wrap.innerHTML = ghShots.map((s, i) => `<label class="${s.keep ? '' : 'off'}"><input type="checkbox" data-i="${i}" ${s.keep ? 'checked' : ''} aria-label="Keep screenshot ${i + 1}"><img src="${esc(safeUrl(s.url))}" alt="" loading="lazy"></label>`).join('');
+  if (!ghShots.length) { wrap.innerHTML = '<span class="hint">No screenshots found on GitHub. You can add some after posting.</span>'; return; }
+  const cover = ghShots.findIndex(s => s.keep);
+  const last = ghShots.length - 1;
+  wrap.innerHTML = ghShots.map((s, i) => `<div class="st${s.keep ? '' : ' off'}" draggable="true" data-i="${i}">
+      <label><input type="checkbox" data-i="${i}" ${s.keep ? 'checked' : ''} aria-label="Keep screenshot ${i + 1}"><img src="${esc(safeUrl(s.url))}" alt="" loading="lazy" draggable="false"></label>
+      ${i === cover ? '<span class="cover">Cover</span>' : ''}${FROM[s.from] ? `<span class="src">${FROM[s.from]}</span>` : ''}
+      <span class="mv"><button type="button" data-mv="-1" data-i="${i}" aria-label="Move screenshot ${i + 1} earlier"${i ? '' : ' disabled'}>&lsaquo;</button><button type="button" data-mv="1" data-i="${i}" aria-label="Move screenshot ${i + 1} later"${i < last ? '' : ' disabled'}>&rsaquo;</button></span>
+    </div>`).join('');
+}
+function moveShot(from, to) {
+  if (from === to || from < 0 || to < 0 || from >= ghShots.length || to >= ghShots.length) return;
+  const [x] = ghShots.splice(from, 1); ghShots.splice(to, 0, x);
+  renderGhShots(); preview();
 }
 
 function fillGh(info) {
@@ -77,7 +92,8 @@ function fillGh(info) {
   $('#short').value = info.tagline || '';
   $('#site').value = info.website || '';
   $('#long').value = info.about || '';
-  ghShots = info.shots.map((url, i) => ({ url, keep: i < 4 }));
+  if (info.pictures_error) toast(info.pictures_error);
+  ghShots = (info.shot_meta || info.shots.map(url => ({ url }))).slice(0, MAX_SHOTS).map(m => ({ url: m.url, from: m.from, keep: true }));
   renderGhShots();
   const b = info.builder;
   $('#builtmini').innerHTML = `<span class="ph">${b.avatar ? `<img src="${esc(safeUrl(b.avatar))}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover">` : esc(initials(b.name))}</span><div><b>${esc(b.name)}</b>github.com/${esc(b.login)} · gets the "Built by" credit</div>`;
@@ -110,7 +126,7 @@ async function uploadFiles(files) {
   if (!requireUser()) return;
   $('#uperr').textContent = '';
   for (const file of [...files]) {
-    if (webShots.length >= 4) { $('#uperr').textContent = '4 screenshots max.'; break; }
+    if (webShots.length >= MAX_SHOTS) { $('#uperr').textContent = `${MAX_SHOTS} screenshots max.`; break; }
     if (file.size > 3 * 1024 * 1024) { $('#uperr').textContent = `${file.name} is over 3 MB.`; continue; }
     const fd = new FormData(); fd.append('file', file);
     try { const r = await api('/api/upload', { method: 'POST', body: fd }); webShots.push(r.url); renderWebShots(); }
@@ -170,9 +186,20 @@ function wire() {
   $('#tagpick').addEventListener('keydown', e => { const b = e.target.closest('b[data-i]'); if (b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); tags.splice(+b.dataset.i, 1); renderTags(); $('#tagin').focus(); } });
   $('#shotpick').addEventListener('change', e => {
     const i = +e.target.dataset.i; if (Number.isNaN(i)) return;
-    if (e.target.checked && ghShots.filter(s => s.keep).length >= 4) { e.target.checked = false; toast('4 screenshots max.'); return; }
-    ghShots[i].keep = e.target.checked; e.target.parentNode.classList.toggle('off', !e.target.checked); preview();
+    ghShots[i].keep = e.target.checked; renderGhShots(); preview();
+    const again = $(`#shotpick input[data-i="${i}"]`); if (again) again.focus();
   });
+  $('#shotpick').addEventListener('click', e => {
+    const b = e.target.closest('button[data-mv]'); if (!b) return;
+    const i = +b.dataset.i, to = i + +b.dataset.mv;
+    moveShot(i, to);
+    const again = $(`#shotpick button[data-i="${to}"][data-mv="${b.dataset.mv}"]:not([disabled])`) || $(`#shotpick button[data-i="${to}"]:not([disabled])`); if (again) again.focus();
+  });
+  const unmark = () => $$('#shotpick .st').forEach(x => { x.classList.toggle('over', false); x.classList.toggle('dragging', false); });
+  $('#shotpick').addEventListener('dragstart', e => { const t = e.target.closest('.st'); if (!t) return; dragFrom = +t.dataset.i; t.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(dragFrom)); });
+  $('#shotpick').addEventListener('dragover', e => { if (dragFrom < 0) return; const t = e.target.closest('.st'); if (!t) return; e.preventDefault(); $$('#shotpick .st').forEach(x => x.classList.toggle('over', x === t)); });
+  $('#shotpick').addEventListener('drop', e => { const t = e.target.closest('.st'); if (dragFrom < 0 || !t) return; e.preventDefault(); const from = dragFrom; dragFrom = -1; unmark(); moveShot(from, +t.dataset.i); });
+  $('#shotpick').addEventListener('dragend', () => { dragFrom = -1; unmark(); });
   $('#file').addEventListener('change', e => { uploadFiles(e.target.files); e.target.value = ''; });
   const drop = $('#drop');
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });

@@ -8,7 +8,7 @@
 // The SQL is idempotent: a repo that's already on the site is left alone (only its stats are refreshed),
 // a taken slug is left alone (the count check in DEPLOY-ADDONS.sh catches it), and the seed account is made once.
 // Reuses the Worker's own Share auto-fill + field checks, so imported pages look like shared ones.
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -21,6 +21,12 @@ const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] :
 const input = args.find((a, i) => !a.startsWith('--') && !(i > 0 && VALUE_FLAGS.includes(args[i - 1])));
 if (!input) { console.error('usage: import-github.mjs <candidates.json> [--live URL] [--out FILE]'); process.exit(2); }
 const OUT = opt('--out', join(ROOT, 'seed/import-github.sql'));
+// Pictures (12/18): copied, never hotlinked. Saved here as <content hash>.<ext>; scripts/put-import-shots.sh puts them
+// in R2 (deploy time, with Danny's OK) BEFORE the SQL runs, so no page ever shows a missing picture.
+const SHOTDIR = OUT.replace(/\.sql$/, '') + '-shots';
+mkdirSync(SHOTDIR, { recursive: true });
+const TYPES = {};
+const store = async (key, bytes, type) => { const f = join(SHOTDIR, key); if (!existsSync(f)) writeFileSync(f, bytes); TYPES[key] = type; };
 const LIVE = opt('--live', 'https://www.djappshare.org');
 
 let token = process.env.GITHUB_TOKEN || '';
@@ -106,7 +112,7 @@ for (const c of items) {
     const raw = await W.gh(env, `/repos/${tag.replace(/\/+$/, '')}`);
     const src = raw && raw.fork && raw.parent && !raw.parent.private ? raw.parent.full_name : null;
     if (src) console.error(`${tag} is a fork; using ${src}`);
-    info = await W.githubInfo(env, src || c.github);
+    info = await W.githubInfo(env, src || c.github, { store });
     if (src) info.fork_of = tag;
     if (!info.license || info.license === 'NOASSERTION' || !OSI.has(info.license)) {
       const sniffed = await sniffLicense(info.repo);
@@ -211,6 +217,9 @@ const sql = [
   ...stats.map(s => `UPDATE apps SET stars = ${q(s.stars)}, forks = ${q(s.forks)}, downloads = ${q(s.downloads)}, release_tag = ${q(s.release_tag)}, release_date = ${q(s.release_date)}, repo_updated = ${q(s.pushed)}, stats_at = ${T} WHERE lower(repo) = lower(${q(s.repo)});`),
 ].join('\n') + '\n';
 writeFileSync(OUT, sql);
+// only the pictures the SQL uses go to R2
+const used = [...new Set([...sql.matchAll(/\/img\/([a-f0-9]{32}\.(?:png|jpg|webp|gif))/g)].map(m => m[1]))].filter(k => TYPES[k]);   // copied in THIS run
+writeFileSync(join(SHOTDIR, 'MANIFEST.tsv'), used.map(k => `${k}\t${TYPES[k] || ''}`).join('\n') + (used.length ? '\n' : ''));
 
 const md = [
   `# GitHub import list (${new Date(T * 1000).toISOString().slice(0, 10)})`, '',

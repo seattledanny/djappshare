@@ -1,10 +1,10 @@
 // Wiki editor: one dialog, a form per page section. Saves only that section's fields.
-import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue } from './common.js?v=20261218li';
+import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue, state, plural } from './common.js?v=20261218px';
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
 const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
-const MAX_SHOTS = 4;
+const MAX_SHOTS = 8;
 
 let box, current;
 
@@ -96,13 +96,33 @@ const SECTIONS = {
       </li>`).join('') : '<li class="none">No screenshots.</li>';
       $('#e-up').hidden = list.length >= MAX_SHOTS;
     };
+    // "Refresh from GitHub": the claimed builder or a moderator, GitHub apps only (the server checks again)
+    const canPull = a.source === 'github' && !!a.repo && (a.is_builder || !!state.me?.user?.mod);
     return {
       title: 'Edit screenshots', example: 'Added a newer screenshot…',
       html: `<ul class="shotedit" id="e-shots"></ul>
-        <label class="btn" id="e-up"><input type="file" id="e-file" accept="image/png,image/jpeg,image/webp" multiple class="sr">Upload images</label>
-        <p class="hint" style="margin:var(--s2) 0 var(--s4)">Up to ${MAX_SHOTS}. PNG, JPG or WebP under 3 MB. Real screenshots of the app only.</p>`,
+        <div class="shotbtns"><label class="btn" id="e-up"><input type="file" id="e-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="sr">Upload images</label>${canPull ? '<button class="btn" type="button" id="e-pull">Refresh from GitHub</button>' : ''}</div>
+        <p class="hint" style="margin:var(--s2) 0 var(--s4)">Up to ${MAX_SHOTS}. PNG, JPG, WebP or GIF under 3 MB. Real screenshots of the app only.${canPull ? ' Refresh from GitHub copies every picture the repo shows (README, releases, social preview).' : ''}</p>`,
       mount: () => {
         draw();
+        if (canPull) $('#e-pull').onclick = async () => {
+          const btn = $('#e-pull'); btn.disabled = true; btn.textContent = 'Looking on GitHub…';
+          try {
+            const r = await api(`/api/apps/${a.slug}/github-pictures`, { method: 'POST', signal: AbortSignal.timeout(90000) });
+            if (!r.shots.length) { toast(r.pictures_error || 'No pictures found on GitHub. Nothing changed.'); }
+            else {
+              // old links to GitHub pictures are swapped for our own copies; new finds go after what's here
+              const prior = list;
+              const own = prior.filter(s => s.startsWith('/img/'));
+              list = [...new Set([...own, ...r.shots])].slice(0, MAX_SHOTS);
+              draw();
+              const added = list.filter(s => !prior.includes(s)).length;
+              toast(added ? `Added ${plural(added, 'picture')} from GitHub. Remove any you don't want, then Save.`
+                : own.length >= MAX_SHOTS ? `Already ${MAX_SHOTS}. Remove some to make room.` : 'Nothing new on GitHub.');
+            }
+          } catch (x) { $('#ederr').textContent = x.message; }
+          btn.disabled = false; btn.textContent = 'Refresh from GitHub';
+        };
         $('#e-shots').onclick = e => {
           const f = e.target.dataset.first, r = e.target.dataset.rm;
           if (f) { const [x] = list.splice(+f, 1); list.unshift(x); draw(); }

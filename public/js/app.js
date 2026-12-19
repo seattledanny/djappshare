@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE } from './common.js?v=20261218li';
-import { openEditor } from './edit.js?v=20261218li';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE } from './common.js?v=20261218px';
+import { openEditor } from './edit.js?v=20261218px';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -339,7 +339,7 @@ function wire() {
       return;
     }
     if (t.closest('#claimbtn')) {
-      try { await api(`/api/apps/${a.slug}/claim`, { method: 'POST' }); await refresh(); toast('Claimed. It\'s yours now.'); } catch (x) { toast(x.message); }
+      try { const r = await api(`/api/apps/${a.slug}/claim`, { method: 'POST' }); await refresh(); toast(r.shots ? `Claimed. It's yours now. Copied ${plural(r.shots, 'screenshot')} from GitHub.` : 'Claimed. It\'s yours now.'); } catch (x) { toast(x.message); }
     }
   });
 
