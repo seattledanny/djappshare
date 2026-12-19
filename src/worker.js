@@ -262,8 +262,17 @@ async function setName(req, env, user) {
   return json({ ok: true, name });
 }
 
+// "Hide me from People" (Danny 12/18): off the People list, no person page, "someone" on the boards. Takes up to 5 min (edge cache).
+async function setHidden(req, env, user) {
+  needUser(user);
+  const b = await body(req);
+  if (typeof b.hide !== 'boolean') fail(400, 'Send hide: true or false.');
+  await env.DB.prepare('UPDATE users SET hide_people = ? WHERE id = ?').bind(b.hide ? 1 : 0, user.id).run();
+  return json({ ok: true, hide: b.hide });
+}
+
 const meJson = (u, env) => ({
-  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, needs_name: !u.name && !u.github_login } : null,
+  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.name && !u.github_login } : null,
   github: githubEnabled(env),
 });
 
@@ -1653,7 +1662,9 @@ async function topClicks(env, url) {
 // ---------- leaderboard + people (12/18) ----------
 // Rolling windows, UTC: week = last 7 days, month = last 30 days, all = all time. The same rule on every board.
 // Hidden or removed apps (hidden > 0), banned users and the DJ AppShare seed account (role 'seed') never show. Ties share a rank (5, 5, 7), ties A–Z by name.
-// Nothing here is per-user, so the board API can sit in the edge cache for 5 minutes.
+// Votes from banned accounts don't count on the boards (Danny 12/18). People who chose "Hide me from People"
+// (users.hide_people) still count, but show as "someone": no name, photo, link or id. They're not in People and
+// have no person page. Nothing here is per-user, so the board API can sit in the edge cache for 5 minutes.
 const PERIODS = { week: 7, month: 30, all: 0 };
 const BOARDS = ['apps', 'builders', 'contributors'];
 const BOARD_PAGE = 25;
@@ -1668,6 +1679,10 @@ function ranked(rows) { // rows already sorted by score desc, name A–Z
   rows.forEach((r, i) => { if (r.score !== last) { rank = i + 1; last = r.score; } r.rank = rank; });
   return rows;
 }
+const SOMEONE = 'someone';
+const anon = r => r.hide ? { ...r, id: null, name: SOMEONE, avatar: null, hide: undefined } : { ...r, hide: undefined };
+// votes that count on the boards: not from banned accounts
+const BOARD_VOTES = `SELECT v.app_id, COUNT(*) AS n FROM votes v JOIN users vu ON vu.id = v.user_id AND vu.banned_at IS NULL WHERE v.created_at > ?1 GROUP BY v.app_id`;
 const byScore = (a, b) => b.score - a.score || sortKey(a.name).localeCompare(sortKey(b.name));
 // A wiki edit counts unless: it's the page's starting row, it's a walkthrough add (counted as a walkthrough),
 // a later restore undid it, or it's someone restoring away their own edit. Only on visible apps.
@@ -1679,15 +1694,17 @@ async function scoreApps(env, period, by) {
   const s = sinceOf(period);
   const sub = by === 'clicks'
     ? `SELECT app_id, SUM(n) AS n FROM clicks WHERE kind = 'out' AND day > ?1 GROUP BY app_id`
-    : `SELECT app_id, COUNT(*) AS n FROM votes WHERE created_at > ?1 GROUP BY app_id`;
+    : BOARD_VOTES;
   const { results } = await env.DB.prepare(
     `SELECT a.slug, a.name, a.tagline, a.status, a.shots, a.builder_name, a.claimed_by, a.source, a.downloads, a.stars, s.n,
-            CASE WHEN u.id IS NOT NULL AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' THEN a.claimed_by END AS builder_id, COALESCE(u.name, u.github_login) AS claimer
+            CASE WHEN u.id IS NOT NULL AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND IFNULL(u.hide_people, 0) = 0 THEN a.claimed_by END AS builder_id,
+            CASE WHEN IFNULL(u.hide_people, 0) = 0 THEN COALESCE(u.name, u.github_login) END AS claimer,
+            CASE WHEN u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND u.hide_people = 1 THEN 1 ELSE 0 END AS claimer_hidden
      FROM (${sub}) s JOIN apps a ON a.id = s.app_id LEFT JOIN users u ON u.id = a.claimed_by
      WHERE a.hidden = 0 AND s.n > 0`).bind(by === 'clicks' ? s.day : s.t).all();
   return ranked(results.map(a => ({
     slug: a.slug, name: a.name, tagline: a.tagline, status: appStatus(a.status), shot: arr(a.shots)[0] || null,
-    builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, score: a.n,
+    builder: a.builder_name || (a.builder_id ? a.claimer : (a.claimer_hidden ? SOMEONE : null)), builder_id: a.builder_id || null, score: a.n,
     source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null,
   })).sort(byScore));
 }
@@ -1695,20 +1712,20 @@ async function scoreApps(env, period, by) {
 async function scoreBuilders(env, period) {
   const s = sinceOf(period);
   const { results } = await env.DB.prepare(
-    `WITH v AS (SELECT app_id, COUNT(*) AS n FROM votes WHERE created_at > ?1 GROUP BY app_id),
+    `WITH v AS (${BOARD_VOTES}),
           c AS (SELECT app_id, SUM(n) AS n FROM clicks WHERE kind = 'out' AND day > ?2 GROUP BY app_id)
-     SELECT u.id, u.name, u.github_login, u.avatar_url, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
+     SELECT u.id, u.name, u.github_login, u.avatar_url, IFNULL(u.hide_people, 0) AS hide, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
      FROM apps a JOIN users u ON u.id = a.claimed_by LEFT JOIN v ON v.app_id = a.id LEFT JOIN c ON c.app_id = a.id
      WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed'`).bind(s.t, s.day).all();
   const m = new Map();
   for (const r of results) {
-    const b = m.get(r.id) || { id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url) || avatarOf(r.builder_avatar), apps: [], votes: 0, clicks: 0 };
+    const b = m.get(r.id) || { id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url) || avatarOf(r.builder_avatar), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
     b.apps.push({ name: r.app, n: r.votes + r.clicks }); b.votes += r.votes; b.clicks += r.clicks;
     m.set(r.id, b);
   }
   const all = [...m.values()].filter(b => b.name);
   const rows = all.map(b => ({ ...b, apps: b.apps.sort((x, y) => y.n - x.n || x.name.localeCompare(y.name)).map(x => x.name), score: b.votes + b.clicks }))
-    .filter(b => b.score > 0).sort(byScore);
+    .filter(b => b.score > 0).map(anon).sort(byScore);
   return { rows: ranked(rows), claimed_any: all.length > 0 };
 }
 
@@ -1720,13 +1737,13 @@ async function contribCounts(env, t, uid = null) {
                  WHERE r.created_at > ?1 AND ${COUNTED_EDIT} GROUP BY r.user_id),
           wk AS (SELECT v.added_by AS uid, COUNT(*) AS n FROM videos v JOIN apps a ON a.id = v.app_id AND a.hidden = 0
                  WHERE v.hidden = 0 AND v.created_at > ?1 GROUP BY v.added_by)
-     SELECT u.id, u.name, u.github_login, u.avatar_url, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
+     SELECT u.id, u.name, u.github_login, u.avatar_url, IFNULL(u.hide_people, 0) AS hide, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
      FROM users u LEFT JOIN ad ON ad.uid = u.id LEFT JOIN ed ON ed.uid = u.id LEFT JOIN wk ON wk.uid = u.id
      WHERE u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND (ad.n > 0 OR ed.n > 0 OR wk.n > 0) AND (?2 IS NULL OR u.id = ?2)`).bind(t, uid).all();
-  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url), added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
+  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url), hide: !!r.hide, added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
 }
 async function scoreContributors(env, period) {
-  const rows = (await contribCounts(env, sinceOf(period).t)).map(({ pages, ...c }) => ({ ...c, score: c.added + c.edits + c.walks }));
+  const rows = (await contribCounts(env, sinceOf(period).t)).map(({ pages, ...c }) => anon({ ...c, score: c.added + c.edits + c.walks }));
   return ranked(rows.sort(byScore));
 }
 
@@ -1769,17 +1786,17 @@ async function leaderboardFull(req, env, url, board) {
 async function claimedApps(env) {
   const { results } = await env.DB.prepare(
     `SELECT a.claimed_by AS uid, a.name, a.builder_avatar FROM apps a JOIN users u ON u.id = a.claimed_by
-     WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' ORDER BY a.votes DESC, a.name ASC`).all();
+     WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND IFNULL(u.hide_people, 0) = 0 ORDER BY a.votes DESC, a.name ASC`).all();
   const m = new Map();
   for (const r of results) { const x = m.get(r.uid) || { apps: [], avatar: avatarOf(r.builder_avatar) }; x.apps.push(r.name); m.set(r.uid, x); }
   return m;
 }
 async function people(env) {
   const [counts, built] = await Promise.all([contribCounts(env, -1), claimedApps(env)]);
-  const m = new Map(counts.map(c => [c.id, { ...c, built: [] }]));
+  const m = new Map(counts.filter(c => !c.hide).map(({ hide, ...c }) => [c.id, { ...c, built: [] }]));
   const missing = [...built.keys()].filter(id => !m.has(id));
   if (missing.length) {
-    const { results } = await env.DB.prepare(`SELECT id, name, github_login, avatar_url FROM users WHERE banned_at IS NULL AND IFNULL(role, '') != 'seed' AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
+    const { results } = await env.DB.prepare(`SELECT id, name, github_login, avatar_url FROM users WHERE banned_at IS NULL AND IFNULL(role, '') != 'seed' AND IFNULL(hide_people, 0) = 0 AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
     for (const u of results) if (nameOf(u)) m.set(u.id, { id: u.id, name: nameOf(u), avatar: avatarOf(u.avatar_url), added: 0, edits: 0, pages: 0, walks: 0, built: [] });
   }
   for (const [id, b] of built) { const p = m.get(id); if (p) { p.built = b.apps; p.avatar = p.avatar || b.avatar; } }
@@ -1790,13 +1807,14 @@ async function people(env) {
 // One person. Banned, unknown, or nothing public = 404 (no account lookups through this page).
 const PUBLIC_LINK_KINDS = ['site', 'github', 'instagram'];
 async function personData(env, id) {
-  const u = await env.DB.prepare('SELECT id, name, github_login, avatar_url, banned_at, role, created_at FROM users WHERE id = ?').bind(id).first();
-  if (!u || u.banned_at || u.role === 'seed' || !nameOf(u)) return null;   // the DJ AppShare seed account isn't a person
+  const u = await env.DB.prepare('SELECT id, name, github_login, avatar_url, banned_at, role, hide_people, created_at FROM users WHERE id = ?').bind(id).first();
+  if (!u || u.banned_at || u.role === 'seed' || u.hide_people || !nameOf(u)) return null;   // the DJ AppShare seed account isn't a person; hidden by choice = 404 too
   const all = (await contribCounts(env, -1, u.id))[0] || { added: 0, edits: 0, walks: 0 };
   const APPCOLS = 'a.id, a.slug, a.name, a.tagline, a.status, a.category, a.shots, a.votes, a.source, a.downloads, a.stars, a.repo, a.website_url, a.download_url, a.builder_name, a.builder_line, a.builder_links, a.builder_avatar, a.claimed_by, a.created_at';
   const { results: builtRows } = await env.DB.prepare(`SELECT ${APPCOLS} FROM apps a WHERE a.claimed_by = ? AND a.hidden = 0 ORDER BY a.votes DESC, a.name ASC`).bind(u.id).all();
   const { results: addedRows } = await env.DB.prepare(
-    `SELECT ${APPCOLS}, CASE WHEN cu.id IS NOT NULL AND cu.banned_at IS NULL AND IFNULL(cu.role, '') != 'seed' THEN a.claimed_by END AS builder_id, COALESCE(cu.name, cu.github_login) AS claimer
+    `SELECT ${APPCOLS}, CASE WHEN cu.id IS NOT NULL AND cu.banned_at IS NULL AND IFNULL(cu.role, '') != 'seed' AND IFNULL(cu.hide_people, 0) = 0 THEN a.claimed_by END AS builder_id,
+            CASE WHEN IFNULL(cu.hide_people, 0) = 0 THEN COALESCE(cu.name, cu.github_login) END AS claimer
      FROM apps a LEFT JOIN users cu ON cu.id = a.claimed_by WHERE a.shared_by = ? AND a.hidden = 0 ORDER BY a.created_at DESC LIMIT 50`).bind(u.id).all();
   if (!builtRows.length && !all.added && !all.edits && !all.walks) return null;
   const { results: revs } = await env.DB.prepare(
@@ -2021,6 +2039,7 @@ async function route(req, env) {
 
   if (p === '/api/me' && m === 'GET') return json(meJson(user, env));
   if (p === '/api/me/name' && m === 'POST') return setName(req, env, user);
+  if (p === '/api/me/hide' && m === 'POST') return setHidden(req, env, user);
   if (p === '/api/auth/email' && m === 'POST') return emailSignIn(req, env);
   if (p === '/api/auth/verify' && m === 'POST') return verifyPost(req, env);
   if (p === '/api/auth/github' && m === 'GET') return githubStart(req, env);

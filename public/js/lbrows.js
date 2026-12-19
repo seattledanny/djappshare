@@ -1,5 +1,5 @@
 // DJ AppShare — Leaderboard + People shared bits (12/18): rows, initials circles, period switch, URL state.
-import { esc, betaBadge, plural, ghStats } from './common.js?v=20261218fin';
+import { esc, betaBadge, plural, ghStats } from './common.js?v=20261218hm2';
 
 export const PERIODS = [['week', 'This week'], ['month', 'This month'], ['all', 'All time']];
 export const PERIOD_WORDS = { week: 'this week', month: 'this month', all: 'all time' };
@@ -44,12 +44,15 @@ export function markSegs(st) {
 export const initials = n => String(n || '?').replace(/^dj\s+/i, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
 export const tint = id => 'c' + (1 + (Math.abs(Number(id) || 0) % 4));
 export function who(p, cls = '') {
+  if (!p.id) return `<span class="avi anon ${cls}" aria-hidden="true">?</span>`;   // someone who hid themselves
   if (p.avatar) return `<span class="avi pic ${cls}" aria-hidden="true"><img src="${esc(p.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>`;
   return `<span class="avi ${tint(p.id)} ${cls}" aria-hidden="true">${esc(initials(p.name))}</span>`;
 }
 
 const thumb = a => a.shot ? `<span class="thumb"><img src="${esc(a.shot)}" alt="" loading="lazy"></span>` : '<span class="thumb none"></span>';
 const byWho = a => a.builder ? (a.builder_id ? `by <a href="${personUrl(a.builder_id)}">${esc(a.builder)}</a>` : `by ${esc(a.builder)}`) : '';
+// a person's name: a link to their page, or plain "someone" if they chose to hide
+const personName = p => p.id ? `<a class="name" href="${personUrl(p.id)}">${esc(p.name)}</a>` : `<span class="name anon">${esc(p.name)}</span>`;
 const pct = (n, top) => top ? Math.max(3, Math.round(100 * n / top)) : 0;
 
 export function appRow(a, by, { full = false, top = 0 } = {}) {
@@ -70,7 +73,7 @@ export function builderRow(b, { full = false } = {}) {
   const apps = b.apps.length === 1 ? b.apps[0] : `${b.apps.length} apps: ${b.apps.slice(0, 3).join(', ')}${b.apps.length > 3 ? '…' : ''}`;
   return `<li class="rk person${b.rank === 1 ? ' top1' : ''}">
     <span class="no">${b.rank}</span>${who(b)}
-    <div class="body"><a class="name" href="${personUrl(b.id)}">${esc(b.name)}</a>
+    <div class="body">${personName(b)}
       <p class="line">${esc(apps)}</p>
       ${full ? `<div class="parts"><span class="part"><b>${num(b.votes)}</b> ${b.votes === 1 ? 'up-vote' : 'up-votes'}</span><span class="part"><b>${num(b.clicks)}</b> ${b.clicks === 1 ? 'click' : 'clicks'}</span></div>` : ''}</div>
     <div class="score"><b>${num(b.score)}</b><small>votes + clicks</small></div>
@@ -81,7 +84,7 @@ export function contribRow(c, { full = false } = {}) {
   const bits = contribBits(c);
   return `<li class="rk person${c.rank === 1 ? ' top1' : ''}">
     <span class="no">${c.rank}</span>${who(c)}
-    <div class="body"><a class="name" href="${personUrl(c.id)}">${esc(c.name)}</a>
+    <div class="body">${personName(c)}
       ${full ? `<div class="parts">${bits.map(x => `<span class="part"><b>${num(x[0])}</b> ${x[0] === 1 ? x[1] : x[2]}</span>`).join('')}</div>`
     : `<p class="line">${bits.map(x => `${num(x[0])} ${x[0] === 1 ? x[1] : x[2]}`).join(' · ')}</p>`}</div>
     <div class="score"><b>${num(c.score)}</b><small>${c.score === 1 ? 'thing' : 'things'} added</small></div>

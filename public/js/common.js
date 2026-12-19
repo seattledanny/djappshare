@@ -79,7 +79,7 @@ export function toast(msg) {
   t.textContent = msg;
   t.style.animation = 'none'; t.offsetHeight; t.style.animation = '';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.remove(), 3200);
+  toastTimer = setTimeout(() => t.remove(), msg.length > 90 ? 6500 : 3200);   // long messages stay up long enough to read
 }
 
 // fade + rise, staggered. Nothing if reduced motion.
@@ -154,6 +154,7 @@ function navLinks(withApps) {
   return (withApps ? a('apps', '/', 'Apps') : '') + a('board', '/leaderboard', 'Leaderboard') + a('people', '/people', 'People');
 }
 
+let menuCloser = null;
 function renderWho() {
   const el = $('#who');
   if (!el) return;
@@ -167,13 +168,23 @@ function renderWho() {
       ${u.mod ? '<a href="/admin">Back end</a>' : ''}
       ${u.banned ? '<small>Your account is read-only.</small>' : ''}
       <button type="button" data-act="name">Change name</button>
+      <button type="button" data-act="hide" aria-pressed="${!!u.hidden}">${u.hidden ? 'Show me in People' : 'Hide me from People'}</button>
       <button type="button" data-act="out">Sign out</button>
     </div>`;
   const btn = el.querySelector('button'), pop = el.querySelector('.pop');
   btn.onclick = e => { e.stopPropagation(); pop.hidden = !pop.hidden; btn.setAttribute('aria-expanded', String(!pop.hidden)); };
-  document.addEventListener('click', () => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); });
+  // one document listener for the menu, however often the menu is redrawn
+  if (!menuCloser) { menuCloser = () => { const p = $('#who .pop'), b = $('#who > button'); if (p) p.hidden = true; if (b) b.setAttribute('aria-expanded', 'false'); }; document.addEventListener('click', menuCloser); }
   pop.querySelector('[data-act="out"]').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => { }); location.reload(); };
   pop.querySelector('[data-act="name"]').onclick = () => openName(true);
+  // Hide me from People (Danny 12/18): off People, no person page, "someone" on the boards
+  pop.querySelector('[data-act="hide"]').onclick = async () => {
+    try {
+      const r = await api('/api/me/hide', { method: 'POST', body: { hide: !u.hidden } });
+      u.hidden = r.hide; renderWho();
+      toast(r.hide ? 'Hidden. You\u2019re off People and show as \u201csomeone\u201d on the boards (can take 5 minutes). Apps you built still show their Built by name.' : 'You\u2019re back on People and the boards (can take 5 minutes).');
+    } catch (x) { toast(x.message); }
+  };
 }
 
 // The theme button cycles rain (default) -> light -> dark -> rain (Danny 12/18). Label + icon = what the next click gives.

@@ -25,7 +25,7 @@ get() { curl -s "$B$1"; }
 # py <url> <python expression on d>
 py() { get "$1" | python3 -c "import json,sys;d=json.load(sys.stdin);print($2)"; }
 
-echo "Step 1 of 6: people + clean start"
+echo "Step 1 of 7: people + clean start"
 sqlx "DELETE FROM login_tokens WHERE email GLOB 'lb*@example.com'"   # local only: lets re-runs sign in again
 for u in lbana:'Ana Ruiz' lbben:'Ben Park' lbcat:'Cat Moss' lbdan:'Dan Vale' lbeve:'DJ Eve'; do signin "${u%%:*}" "${u#*:}"; done
 sqlx "UPDATE users SET created_at = created_at - 30*86400, banned_at = NULL WHERE email GLOB 'lb*@example.com'"
@@ -37,7 +37,7 @@ sqlx "DELETE FROM revisions WHERE user_id IN (SELECT id FROM users WHERE email G
 ANA=$(uid lbana); BEN=$(uid lbben); CAT=$(uid lbcat); DAN=$(uid lbdan); EVE=$(uid lbeve)
 [ -n "$EVE" ] && ok "5 test people signed in" || { bad "sign-in" "no ids"; exit 1; }
 
-echo "Step 2 of 6: Top apps, periods and ties"
+echo "Step 2 of 7: Top apps, periods and ties"
 for p in "lbana cratescrape" "lbben cratescrape" "lbcat cratescrape" "lbana dictat8" "lbben dictat8" "lbcat sw1tcher" "lbeve sw1tcher" "lbdan music-guide" "lbana mf3d-fx-lab"; do set -- $p; as $1 POST /api/apps/$2/vote '{}' >/dev/null; done
 # one CrateScrape vote is 10 days old (month, not week); the FX Lab vote is 40 days old (all time only)
 sqlx "UPDATE votes SET created_at = strftime('%s','now') - 10*86400 WHERE user_id = $CAT AND app_id = (SELECT id FROM apps WHERE slug='cratescrape')"
@@ -53,7 +53,7 @@ r=$(py "/api/leaderboard/apps?period=month" "[a.get('status') for a in d['rows']
 N=$(py "/api/leaderboard/apps?period=all" "min(5, d['total'])")
 r=$(py "/api/leaderboard?period=all" "(len(d['apps']), len(d['builders'])<=5, len(d['contributors'])<=5)"); [ "$r" = "($N, True, True)" ] && ok "dashboard: top 5 per board ($r)" || bad "top 5" "$r"
 
-echo "Step 3 of 6: hidden apps and clicks"
+echo "Step 3 of 7: hidden apps and clicks"
 sqlx "UPDATE apps SET hidden = 1 WHERE slug = 'music-guide'"
 r=$(py "/api/leaderboard/apps?period=all" "'music-guide' in [a['slug'] for a in d['rows']]"); [ "$r" = False ] && ok "hidden app left out of Top apps" || bad "hidden app" "$r"
 r=$(py "/api/people" "[p['built'] for p in d['people'] if p['id']==1][0]"); echo "$r" | grep -q "Music Guide" && bad "hidden app in People" "$r" || ok "hidden app left out of People"
@@ -63,12 +63,12 @@ sqlx "INSERT INTO clicks (app_id, day, kind, n) SELECT id, $T, 'out', 7 FROM app
 r=$(py "/api/leaderboard/apps?period=week&by=clicks" "[(a['slug'],a['score']) for a in d['rows']]"); [ "$r" = "[('sw1tcher', 7)]" ] && ok "clicks: out only, support left out, week window ($r)" || bad "clicks week" "$r"
 r=$(py "/api/leaderboard/apps?period=month&by=clicks" "[(a['slug'],a['score']) for a in d['rows']]"); [ "$r" = "[('sw1tcher', 7), ('dictat8', 4)]" ] && ok "clicks: month ($r)" || bad "clicks month" "$r"
 
-echo "Step 4 of 6: Top builders"
+echo "Step 4 of 7: Top builders"
 sqlx "UPDATE apps SET claimed_by = $EVE WHERE slug = 'sw1tcher'"
 r=$(py "/api/leaderboard/builders?period=week" "[(b['name'],b['votes'],b['clicks'],b['score'],b['apps']) for b in d['rows'] if b['id']==$EVE]"); [ "$r" = "[('DJ Eve', 2, 7, 9, ['Sw1tcher'])]" ] && ok "builder = votes + clicks on claimed apps ($r)" || bad "builders" "$r"
 r=$(py "/api/leaderboard/builders?period=week" "[b['rank'] for b in d['rows'] if b['id']==$EVE][0]"); [ "$r" = 1 ] && ok "DJ Eve is #1 this week" || bad "builder rank" "$r"
 
-echo "Step 5 of 6: Top contributors (reverted edits, self-reverts, walkthroughs, banned)"
+echo "Step 5 of 7: Top contributors (reverted edits, self-reverts, walkthroughs, banned)"
 as lbana PUT /api/apps/mf3d-fx-lab "{\"tagline\":\"Ana's better one-liner\",\"base_rev\":$(rev mf3d-fx-lab)}" >/dev/null
 GOOD=$(rev mf3d-fx-lab)
 as lbben PUT /api/apps/mf3d-fx-lab "{\"tagline\":\"Ben was here\",\"base_rev\":$(rev mf3d-fx-lab)}" >/dev/null
@@ -98,7 +98,7 @@ r=$(py "/api/people" "$SEED in [p['id'] for p in d['people']]"); [ "$r" = False 
 code=$(curl -s -o /dev/null -w '%{http_code}' "$B/people/$SEED"); [ "$code" = 404 ] && ok "seed account has no person page" || bad "seed page" $code
 r=$(py "/api/leaderboard/contributors?period=all" "[x['rank'] for x in d['rows']]"); echo "  contributor ranks: $r"
 
-echo "Step 6 of 6: pages, People, person, redirect, privacy"
+echo "Step 6 of 7: pages, People, person, redirect, privacy"
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$B/popular"); echo "$r" | grep -q '^301 .*/leaderboard/apps?by=clicks$' && ok "/popular 301 -> Top apps by clicks" || bad "popular" "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' "$B/popular.html"); [ "$r" = 301 ] && ok "/popular.html 301 too" || bad "popular.html" "$r"
 for u in /leaderboard /leaderboard/apps /leaderboard/builders /leaderboard/contributors /people "/people/$EVE" "/u/$EVE"; do code=$(curl -s -o /dev/null -w '%{http_code}' "$B$u"); [ "$code" = 200 ] && ok "page $u" || bad "page $u" $code; done
@@ -118,5 +118,38 @@ r=$(curl -sI "$B/api/leaderboard" | grep -i '^cache-control' | tr -d '\r'); echo
 r=$(py "/api/leaderboard/apps?period=all&offset=1" "(d['offset'], len(d['rows'])==min(25, d['total']))"); [ "$r" = "(0, True)" ] && ok "odd offsets round down to a whole page (one cache entry per page)" || bad "offset round" "$r"
 r=$(py "/api/leaderboard/apps?period=all&offset=25" "(d['offset'], len(d['rows'])==max(0, d['total']-25))"); [ "$r" = "(25, True)" ] && ok "full list paging (offset 25)" || bad "offset" "$r"
 sqlx "UPDATE users SET banned_at = NULL, banned_reason = NULL WHERE id = $DAN"
+
+echo "Step 7 of 7: banned voters don't count; Hide me from People"
+sv() { py "/api/leaderboard/apps?period=all" "{a['slug']:a['score'] for a in d['rows']}.get('$1')"; }
+bv() { py "/api/leaderboard/builders?period=all" "[b['votes'] for b in d['rows'] if b['id']==$EVE][0]"; }
+V0=$(sv sw1tcher); BV0=$(bv)
+sqlx "UPDATE users SET banned_at = strftime('%s','now'), banned_reason = 'test' WHERE id = $CAT"
+V1=$(sv sw1tcher); BV1=$(bv)
+[ "$V1" = "$((V0-1))" ] && ok "banned voter's up-vote left out of Top apps ($V0 -> $V1)" || bad "banned vote apps" "$V0 -> $V1"
+[ "$BV1" = "$((BV0-1))" ] && ok "and out of DJ Eve's builder votes ($BV0 -> $BV1)" || bad "banned vote builders" "$BV0 -> $BV1"
+sqlx "UPDATE users SET banned_at = NULL, banned_reason = NULL WHERE id = $CAT"
+[ "$(sv sw1tcher)" = "$V0" ] && ok "unbanned: the vote counts again" || bad "unban vote" "$(sv sw1tcher)"
+r=$(as lbeve POST /api/me/hide '{"hide":"yes"}'); echo "$r" | grep -q 'hide: true or false' && ok "hide setting wants true/false" || bad "hide bad body" "$r"
+r=$(curl -s -H "$O" -H 'content-type: application/json' -X POST "$B/api/me/hide" -d '{"hide":true}' -o /dev/null -w '%{http_code}'); [ "$r" = 401 ] && ok "hide setting needs sign-in" || bad "hide anon" "$r"
+r=$(as lbeve POST /api/me/hide '{"hide":true}'); echo "$r" | grep -q '"hide":true' && ok "DJ Eve hides from People" || bad "hide" "$r"
+r=$(as lbeve GET /api/me | python3 -c "import json,sys;print(json.load(sys.stdin)['user'].get('hidden'))"); [ "$r" = True ] && ok "/api/me shows hidden" || bad "me hidden" "$r"
+as lbana POST /api/me/hide '{"hide":true}' >/dev/null
+r=$(py "/api/leaderboard/builders?period=all" "[(b['id'],b['name'],b['avatar']) for b in d['rows'] if b['name']=='someone']"); [ "$r" = "[(None, 'someone', None)]" ] && ok "hidden builder = someone, no id or photo ($r)" || bad "builder anon" "$r"
+r=$(py "/api/leaderboard/contributors?period=all" "[(x['id'],x['name'],x['score']) for x in d['rows'] if x['name']=='someone']"); [ "$r" = "[(None, 'someone', 1)]" ] && ok "hidden contributor = someone, still counted ($r)" || bad "contrib anon" "$r"
+ALLB=$(get "/api/leaderboard?period=all"; get "/api/leaderboard/builders?period=all"; get "/api/leaderboard/contributors?period=all"; get /api/people)
+bn() { py "/api/leaderboard/apps?period=all" "[a['builder'] for a in d['rows'] if a['slug']=='sw1tcher'][0]"; }
+sqlx "UPDATE apps SET builder_name = NULL WHERE slug = 'sw1tcher'"
+r=$(bn); [ "$r" = someone ] && ok "no Built by name + hidden claimer: 'by someone'" || bad "by someone" "$r"
+sqlx "UPDATE users SET banned_at = strftime('%s','now') WHERE id = $EVE"
+r=$(bn); [ "$r" = None ] && ok "banned claimer: no builder shown (not 'someone')" || bad "banned claimer" "$r"
+sqlx "UPDATE users SET banned_at = NULL WHERE id = $EVE; UPDATE apps SET builder_name = 'Danny Goldfarb' WHERE slug = 'sw1tcher'"
+# banned or seed claimers are not "someone" (only people who chose to hide)
+r=$(py "/api/leaderboard/apps?period=all" "[a['builder'] for a in d['rows'] if a['slug']=='sw1tcher']"); [ "$r" != "['someone']" ] && ok "hidden claimer of an app with a Built by name keeps that public credit ($r)" || bad "app credit" "$r"
+echo "$ALLB" | grep -qE "DJ Eve|Ana Ruiz|\"id\": ?($EVE|$ANA)[,}]" && bad "hidden leak" "name or id in board/People data" || ok "no hidden names or ids in boards or People"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$B/people/$EVE"); [ "$code" = 404 ] && ok "hidden person page is 404" || bad "hidden page" $code
+code=$(curl -s -o /dev/null -w '%{http_code}' "$B/api/people/$ANA"); [ "$code" = 404 ] && ok "hidden person API is 404" || bad "hidden api" $code
+as lbeve POST /api/me/hide '{"hide":false}' >/dev/null; as lbana POST /api/me/hide '{"hide":false}' >/dev/null
+r=$(py "/api/people" "$EVE in [p['id'] for p in d['people']]"); [ "$r" = True ] && ok "un-hidden: back on People" || bad "unhide" "$r"
+r=$(py "/api/leaderboard/builders?period=all" "[b['name'] for b in d['rows'] if b['id']==$EVE]"); [ "$r" = "['DJ Eve']" ] && ok "un-hidden: name back on the boards" || bad "unhide board" "$r"
 echo "DONE: $P passed, $F failed"
 [ $F = 0 ]

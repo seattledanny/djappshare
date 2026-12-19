@@ -1,5 +1,5 @@
 // Page history: every change to one app page, a diff for each, and one-click restore.
-import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser, intro } from './common.js?v=20261218fin';
+import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser, intro } from './common.js?v=20261218hm2';
 
 const slug = (location.pathname.match(/^\/app\/([a-z0-9-]{1,60})\/history/) || [])[1];
 const LABEL = {

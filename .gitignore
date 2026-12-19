@@ -25,3 +25,4 @@ seed/*-shots/
 .import-github-shots/
 DEPLOY-PICTURES.sh
 DEPLOY-FINAL.sh
+DEPLOY-HIDEME.sh

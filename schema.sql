@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   avatar_url TEXT,
   is_admin INTEGER NOT NULL DEFAULT 0,
+  hide_people INTEGER NOT NULL DEFAULT 0, -- 1 = 'Hide me from People': not listed, no person page, 'someone' on the boards (migrate-009)
   role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user' | 'seed' (the DJ AppShare account that started imported pages; can't sign in)
   banned_at INTEGER,
   banned_reason TEXT,

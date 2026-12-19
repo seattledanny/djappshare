@@ -1118,3 +1118,7 @@ html[data-fun="on"] .intro h1::after { text-shadow: none; }
 @media (max-width: 480px) {
   .rk .line.by { white-space: normal; } /* phones: the GitHub chip wraps instead of cutting the star count (Sloane nit) */
 }
+
+/* Hide me from People (12/18 night): a hidden person shows as "someone": plain circle, no link */
+.avi.anon { color: var(--ink-2); font-family: var(--mono); }
+.rk .name.anon { color: var(--ink-2); font-weight: 600; }
