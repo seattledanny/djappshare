@@ -272,7 +272,7 @@ async function setHidden(req, env, user) {
 }
 
 const meJson = (u, env) => ({
-  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.name && !u.github_login, profile: myProfile(u) } : null,
+  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.name && !u.github_login, profile: myProfile(u), photo_locked: !!u.photo_locked } : null,
   github: githubEnabled(env),
 });
 
@@ -769,8 +769,14 @@ function cleanJpeg(b) {
   let o = 0; for (const x of out) { bytes.set(x, o); o += x.length; }
   return { bytes, w, h };
 }
+// Photo rules (Danny 12/19): new photos show at once (no approval). Once a moderator clears someone's photo they
+// can't upload another until a moderator allows it again (users.photo_locked, migrate-011). The cleared photo is
+// moved to a private R2 key (cleared/<key>, never served) and the cron deletes it for good after 30 days.
+const PHOTO_LOCKED = 'A moderator took down your photo, so you can\'t add a new one for now. Email danny@wasound.com if you think this is a mistake.';
+const CLEARED_KEEP_DAYS = 30;
 async function savePhoto(req, env, user) {
   needUser(user);
+  if (user.photo_locked) fail(403, PHOTO_LOCKED);
   await rateLimit(env, 'photo:' + user.id, 10, DAY, 'That\'s enough new photos for today.');
   const len = Number(req.headers.get('content-length') || 0);
   if (!len) fail(411, 'Bad upload.');
@@ -788,12 +794,16 @@ async function savePhoto(req, env, user) {
   try {
     // only swap if nobody changed the photo meanwhile (a second upload, a moderator clear)
     const r = await env.DB.batch([
-      env.DB.prepare('UPDATE users SET photo = ?, profile_at = ? WHERE id = ? AND photo IS ?').bind(path, now(), user.id, user.photo ?? null),
+      env.DB.prepare('UPDATE users SET photo = ?, profile_at = ? WHERE id = ? AND photo IS ? AND photo_locked = 0').bind(path, now(), user.id, user.photo ?? null),
       env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) SELECT ?, ?, ?, ? WHERE changes() > 0').bind(key, user.id, 'image/jpeg', now()),
     ]);
     swapped = r[0].meta.changes > 0;
   } catch (e) { await env.SHOTS.delete(key).catch(() => { }); throw e; }
-  if (!swapped) { await env.SHOTS.delete(key).catch(() => { }); fail(409, 'Your photo changed in another window. Try again.'); }
+  if (!swapped) {
+    await env.SHOTS.delete(key).catch(() => { });
+    const locked = await env.DB.prepare('SELECT photo_locked FROM users WHERE id = ?').bind(user.id).first('photo_locked');
+    fail(locked ? 403 : 409, locked ? PHOTO_LOCKED : 'Your photo changed in another window. Try again.');
+  }
   await dropPhoto(env, oldPath, user.id);   // the old one
   await dropPersonCache(env, user.id);
   return json({ ok: true, photo: path }, 201);
@@ -811,6 +821,43 @@ async function dropPhoto(env, path, uid) {
   const key = path.slice(5);
   try { await env.SHOTS.delete(key); } catch { return; }   // storage first: if this fails the uploads row stays, so the file is never lost track of
   await env.DB.prepare('DELETE FROM uploads WHERE key = ? AND user_id = ?').bind(key, uid).run();
+}
+// a moderator cleared it: off the site at once, kept privately for CLEARED_KEEP_DAYS (in case it's needed as proof),
+// then the cron deletes it. The copy goes in first; the public file is deleted even if the copy fails.
+async function keepClearedPhoto(env, path, uid) {
+  if (!path) return;
+  const key = path.slice(5), keep = `cleared/${key}`;
+  try {
+    const obj = await env.SHOTS.get(key);
+    if (obj) {
+      await env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO NOTHING').bind(keep, uid, 'image/jpeg', now()).run();
+      await env.SHOTS.put(keep, await obj.arrayBuffer(), { httpMetadata: { contentType: 'image/jpeg' } });
+    }
+  } catch (e) {
+    console.error('keep cleared photo', key, e && e.message);
+    await env.DB.prepare('DELETE FROM uploads WHERE key = ?').bind(keep).run().catch(() => { });   // no file, no row
+  }
+  await dropPhoto(env, path, uid);
+}
+async function sweepClearedPhotos(env) {
+  let gone = 0, failed = 0;
+  const cut = () => now() - CLEARED_KEEP_DAYS * DAY;
+  for (let round = 0; round < 10; round++) {
+    const { results } = await env.DB.prepare("SELECT key FROM uploads WHERE key GLOB 'cleared/*' AND created_at < ? ORDER BY created_at LIMIT 50").bind(cut()).all();
+    if (!results.length) break;
+    for (const { key } of results) {
+      try {
+        await env.SHOTS.delete(key);   // storage first, so a failure leaves the row and the next run tries again
+        await env.DB.prepare('DELETE FROM uploads WHERE key = ?').bind(key).run();
+        gone++;
+      } catch (e) {
+        failed++; console.error('sweep cleared', key, e && e.message);
+        await env.DB.prepare('UPDATE uploads SET created_at = ? WHERE key = ?').bind(cut() + 3600, key).run().catch(() => { });
+      }
+    }
+    if (results.length < 50) break;
+  }
+  if (gone || failed) console.log(`cleared photos: ${gone} deleted for good, ${failed} failed`);
 }
 // the person page + API sit in the edge cache 5 min; a profile change shows at once on the person's own page
 async function dropPersonCache(env, id) {
@@ -930,7 +977,7 @@ async function spamBrake(env, user, kind) {
     app: 'SELECT COUNT(*) n FROM apps WHERE shared_by = ? AND created_at > ?',
     comment: 'SELECT COUNT(*) n FROM comments WHERE user_id = ? AND created_at > ?',
     video: 'SELECT COUNT(*) n FROM videos WHERE added_by = ? AND created_at > ?',
-    upload: "SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ? AND key NOT GLOB 'p*.jpg'",   // profile photos have their own limit
+    upload: "SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ? AND key NOT GLOB 'p*.jpg' AND key NOT GLOB 'cleared/*'",   // profile photos have their own limit; cleared ones aren't uploads
   }[kind];
   const n = await countSince(env, sql, user.id, now() - DAY);
   if (n >= limits[kind]) fail(429, fresh ? 'New accounts can only post a few times a day. Try again tomorrow.' : 'That\'s the limit for today. Try again tomorrow.');
@@ -1615,7 +1662,7 @@ async function adminUsers(env, user, url) {
   const q = clean(url.searchParams.get('q'), 60);
   const emailSearch = user.admin ? `OR u.email LIKE ?2 ESCAPE '\\'` : '';
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
-      u.photo, u.heading, u.bio, u.social_url, u.site_url,
+      u.photo, u.photo_locked, u.heading, u.bio, u.social_url, u.site_url,
       (SELECT COUNT(*) FROM revisions r WHERE r.user_id = u.id) AS edits,
       (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id) AS comments,
       (SELECT COUNT(*) FROM apps a WHERE a.shared_by = u.id) AS started,
@@ -1628,7 +1675,7 @@ const userRow = (r, env, viewer) => ({
   id: r.id, name: r.name || r.github_login || 'no name yet', github_login: r.github_login || null,
   email: viewer.admin ? (r.email || null) : null, role: roleOf(r, env), banned: !!r.banned_at, banned_at: r.banned_at, banned_reason: r.banned_reason || '',
   created_at: r.created_at, edits: r.edits, comments: r.comments, started: r.started, reported: r.reported, me: r.id === viewer.id,
-  photo: photoOf(r), profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
+  photo: photoOf(r), photo_locked: !!r.photo_locked, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
 });
 
 async function adminMods(env, user) {
@@ -1696,25 +1743,30 @@ async function adminUser(req, env, user) {
   needMod(user);
   const b = await body(req);
   const id = Number(b.id), action = b.action;
-  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod', 'clear_photo', 'clear_profile'].includes(action)) fail(400, 'Bad request.');
+  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod', 'clear_photo', 'clear_profile', 'allow_photo'].includes(action)) fail(400, 'Bad request.');
   const t = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
   if (!t) fail(404, 'Not found.');
   if (t.id === user.id) fail(400, 'You can\'t do that to yourself.');
   const role = roleOf(t, env), name = t.name || t.github_login || `user ${t.id}`, reason = clean(b.reason, 160);
   if (role === 'admin') fail(403, 'Nobody can change the admin.');
   const stmts = [];
-  if (action === 'clear_photo' || action === 'clear_profile') {   // a bad photo or bad words: moderators clear them (logged)
+  if (action === 'clear_photo' || action === 'clear_profile' || action === 'allow_photo') {   // a bad photo or bad words: moderators clear them (logged)
     if (role === 'moderator' && !user.admin) fail(403, 'Only the admin can clear a moderator\'s profile.');
-    if (action === 'clear_photo') {
+    if (action === 'clear_photo') {   // also locks new uploads until a moderator allows them again (anti-bot)
       if (!photoOf(t)) fail(409, 'No photo to clear.');
-      stmts.push(env.DB.prepare('UPDATE users SET photo = NULL, profile_at = ? WHERE id = ?').bind(now(), id));
+      // only the photo the moderator saw: if they uploaded a new one meanwhile, stop (the new one would be missed)
+      const r = await env.DB.prepare('UPDATE users SET photo = NULL, photo_locked = 1, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), id, t.photo).run();
+      if (!r.meta.changes) fail(409, 'Their photo just changed. Reload and look again.');
+    } else if (action === 'allow_photo') {
+      if (!t.photo_locked) fail(409, 'They can already add a photo.');
+      stmts.push(env.DB.prepare('UPDATE users SET photo_locked = 0 WHERE id = ?').bind(id));
     } else {
       if (!t.heading && !t.bio && !t.social_url && !t.site_url) fail(409, 'Nothing to clear.');
       stmts.push(env.DB.prepare('UPDATE users SET heading = NULL, bio = NULL, social_url = NULL, site_url = NULL, profile_at = ? WHERE id = ?').bind(now(), id));
     }
     stmts.push(logStmt(env, user, action, 'user', id, reason ? `${name} · ${reason}` : name));
     await env.DB.batch(stmts);
-    if (action === 'clear_photo') await dropPhoto(env, photoOf(t), id);
+    if (action === 'clear_photo') await keepClearedPhoto(env, photoOf(t), id);
     await dropPersonCache(env, id);
     return json({ ok: true });
   }
@@ -2008,6 +2060,8 @@ async function personData(env, id) {
     built: builtRows.map(a => ({ ...card(a), out: outLink(a) })),
     added: addedRows.filter(a => !builtSlugs.has(a.slug)).map(a => ({ ...card(a), builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, added_at: a.created_at })),
     recent,
+    // an empty page (no own photo, no heading or description, no apps built or added) stays out of search engines
+    ...(!hasProfile && !builtRows.length && !addedRows.length ? { noindex: true } : {}),
   };
 }
 async function personApi(req, env, id) {
@@ -2035,8 +2089,11 @@ async function personPage(req, env, id) {
     .on('title', { element(e) { e.setInnerContent(`${d.name} — DJ AppShare`); } })
     .on('meta[name="description"]', { element(e) { e.setAttribute('content', `${d.name} on DJ AppShare: apps built, apps added and wiki edits.`); } })
     .on('script#data', { element(e) { e.setInnerContent(payload, { html: true }); } })
+    .on('head', { element(e) { if (d.noindex) e.append('<meta name="robots" content="noindex">', { html: true }); } })
     .transform(tpl);
-  return new Response(res.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  const h = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+  if (d.noindex) h['x-robots-tag'] = 'noindex';
+  return new Response(res.body, { status: 200, headers: h });
 }
 
 // ---------- daily upkeep (cron): small batch per run, so every app gets checked about once a week ----------
@@ -2300,8 +2357,8 @@ export default {
     return res;
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env), sweepPictures(env)]).then(rs => rs.forEach((r, i) => {
-      if (r.status === 'rejected') console.error(['upkeep', 'refreshStats', 'sweepPictures'][i] + ' failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
+    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env), sweepPictures(env), sweepClearedPhotos(env)]).then(rs => rs.forEach((r, i) => {
+      if (r.status === 'rejected') console.error(['upkeep', 'refreshStats', 'sweepPictures', 'sweepClearedPhotos'][i] + ' failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
     })));
   },
 };

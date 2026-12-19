@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   social_url TEXT,                    -- profile: one facebook.com OR instagram.com link
   site_url TEXT,                      -- profile: website, https only
   profile_at INTEGER,
+  photo_locked INTEGER NOT NULL DEFAULT 0, -- 1 = a moderator cleared their photo: no new uploads until a moderator allows it (migrate-011)
   hide_people INTEGER NOT NULL DEFAULT 0, -- 1 = 'Hide me from People': not listed, no person page, 'someone' on the boards (migrate-009)
   role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user' | 'seed' (the DJ AppShare account that started imported pages; can't sign in)
   banned_at INTEGER,

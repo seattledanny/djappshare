@@ -10,9 +10,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(${ONLY:-api roles status addons pictures leaderboard profile launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
+SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 60;; profile) echo 68;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 60;; profile) echo 68;; photorules) echo 48;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
@@ -27,7 +27,7 @@ stop_dev() {
   if [ -n "$STATE" ] && [ -d "$STATE" ]; then rm -rf "$STATE"; fi; STATE=""
 }
 cleanup() { stop_dev; if [ -n "$GH" ]; then kill "$GH" 2>/dev/null; GH=""; fi
-  rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar; }
+  rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar /tmp/djas-phr-*.jar; }
 trap cleanup EXIT
 trap 'echo; echo "Stopped."; exit 130' INT TERM
 set -m   # background jobs get their own process group, so stopping wrangler also stops its workerd
@@ -65,7 +65,7 @@ for s in "${SUITES[@]}"; do
   if ! node "$ROOT/scripts/dev-sql.mjs" "$B" "$ROOT/schema.sql" "$ROOT/seed/seed.sql" "$ROOT/seed/migrate-002.sql" "$ROOT/seed/status-beta.sql"; then
     echo "  FAILED: seeding"; stop_dev; TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: seeding failed"); continue; fi
   script=$s; arg=(); case $s in launch-*) script=launch; arg=("${s#launch-}");; esac
-  CLICK_SALT=devsalt bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
+  CLICK_SALT=devsalt STATE_DIR="$STATE" bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
   ( sleep "$SUITE_LIMIT"; kill -- -"$SP" 2>/dev/null && echo "FAILED: $s took over ${SUITE_LIMIT}s, stopped" >> "$OUTD/$s.out" ) & WD=$!
   wait "$SP"; kill -- -"$WD" 2>/dev/null; kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
   pass=$(grep -c '^PASS' "$OUTD/$s.out"); fail=$(grep -cE '^FAIL|^FAILED|Traceback|test setup SQL failed' "$OUTD/$s.out"); want=$(min_pass "$s")

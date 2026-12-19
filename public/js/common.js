@@ -379,7 +379,9 @@ export function openProfile() {
   const p = state.me.user.profile || {};
   pf = { photo: undefined };
   $('#pfhead').value = p.heading || ''; $('#pfbio').value = p.bio || ''; $('#pfsocial').value = p.social_url || ''; $('#pfsite').value = p.site_url || '';
-  pfMark(null, ''); $('#pfhint').textContent = 'Cropped to a square. Camera and location data removed.';
+  const locked = !!state.me.user.photo_locked;
+  pfMark(null, ''); $('#pfhint').textContent = locked ? 'A moderator took down your photo, so you can’t add a new one for now.' : 'Cropped to a square. Camera and location data removed.';
+  $('#pfpick').hidden = locked;
   pfPreview(p.photo); pfCount();
   openDialog($('#profbox'));
 }
