@@ -32,7 +32,7 @@ r2has() { [ -n "${STATE_DIR:-}" ] || return 2; rm -f /tmp/djas-phr-obj; "$W" r2 
 cron() { curl -s -o /dev/null "$B/__scheduled?cron=17+16+*+*+*"; sleep 3; }
 noidx() { local h; h=$(curl -s -D - "$B$1"); echo "$h" | grep -qi '^x-robots-tag: noindex' && echo "$h" | grep -q '<meta name="robots" content="noindex">' && echo yes || echo no; }
 
-echo "Step 1 of 6: people"
+echo "Step 1 of 7: people"
 sqlx "DELETE FROM login_tokens WHERE email GLOB 'pr*@example.com' OR email = 'boss@example.com'"
 for u in prana:'Ana Ruiz' prben:'Ben Park' prmod:'Mo Derator' prmod2:'Mo Two' prcal:'Cal Edits' boss:'The Boss'; do signin "${u%%:*}" "${u#*:}"; done
 sqlx "UPDATE users SET created_at = created_at - 30*86400 WHERE email GLOB 'pr*@example.com'"
@@ -41,14 +41,14 @@ ANA=$(uid prana); BEN=$(uid prben); MOD=$(uid prmod); MOD2=$(uid prmod2); CAL=$(
 [ -n "$ANA" ] && [ -n "$MOD2" ] && [ -n "$CAL" ] && ok "test people signed in" || { bad "sign-in" "no ids"; exit 1; }
 for m in $MOD $MOD2; do r=$(act boss $m make_mod); echo "$r" | grep -q '"ok":true' || bad "make_mod $m" "$r"; done; ok "two moderators"
 
-echo "Step 2 of 6: new photos show at once (no approval)"
+echo "Step 2 of 7: new photos show at once (no approval)"
 r=$(up prana "$FX/photo-exif.jpg"); PH=$(jv "$r" "d['photo']")
 echo "$PH" | grep -qE '^/img/p[0-9a-f]{24}\.jpg$' && ok "upload accepted ($PH)" || bad "upload" "$r"
 [ "$(code "$PH")" = 200 ] && ok "photo served right away" || bad "served" "$(code "$PH")"
 r=$(curl -s "$B/api/people/$ANA" | python3 -c "import json,sys;print(json.load(sys.stdin)['person']['avatar'])" 2>/dev/null); [ "$r" = "$PH" ] && ok "person page shows it right away" || bad "person avatar" "$r"
 v=$(as prana GET /api/me | python3 -c "import json,sys;print(json.load(sys.stdin)['user']['photo_locked'])"); [ "$v" = False ] && ok "/api/me: photo_locked false" || bad "me locked" "$v"
 
-echo "Step 3 of 6: a moderator clears it: off the site, kept privately, uploads locked"
+echo "Step 3 of 7: a moderator clears it: off the site, kept privately, uploads locked"
 r=$(act prben $ANA allow_photo); echo "$r" | grep -q '"ok":true' && bad "non-mod allow_photo" "$r" || ok "non-moderator can't allow photos"
 r=$(act prmod $ANA allow_photo); echo "$r" | grep -q 'already add a photo' && ok "allow when not locked: 409" || bad "allow 409" "$r"
 r=$(act prmod $ANA clear_photo); echo "$r" | grep -q '"ok":true' && ok "moderator cleared the photo" || bad "clear" "$r"
@@ -68,7 +68,7 @@ r=$(as prmod GET "/api/admin/users?q=Ana"); echo "$r" | python3 -c "import json,
 # the private copy doesn't eat their daily screenshot-upload count
 v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE user_id = $ANA AND key NOT GLOB 'p*.jpg' AND key NOT GLOB 'cleared/*'"); [ "$v" = 0 ] && ok "cleared copy not counted as an upload" || bad "upload count" "$v"
 
-echo "Step 4 of 6: a moderator allows it again"
+echo "Step 4 of 7: a moderator allows it again"
 r=$(act prmod2 $ANA allow_photo); echo "$r" | grep -q '"ok":true' && ok "moderator allowed a new photo" || bad "allow" "$r"
 v=$(sqlv "SELECT action AS v FROM mod_log WHERE target_type='user' AND target_id = $ANA ORDER BY id DESC LIMIT 1"); [ "$v" = allow_photo ] && ok "allow_photo in the mod log" || bad "log" "$v"
 r=$(up prana "$FX/photo-exif.jpg"); PH2=$(jv "$r" "d['photo']"); [ -n "$PH2" ] && [ "$(code "$PH2")" = 200 ] && ok "they can upload again, shows at once" || bad "upload after allow" "$r"
@@ -82,7 +82,7 @@ r=$(act boss $MOD allow_photo); echo "$r" | grep -q '"ok":true' && ok "admin unl
 r=$(as prmod POST /api/me/photo/remove '{}'); r=$(act prmod $ANA clear_photo)   # second clear for the 30-day test below
 KEY2=${PH2#/img/}
 
-echo "Step 5 of 6: the daily cron deletes cleared photos after 30 days"
+echo "Step 5 of 7: the daily cron deletes cleared photos after 30 days"
 sqlx "UPDATE uploads SET created_at = strftime('%s','now') - 29*86400 WHERE key = 'cleared/$KEY'"
 sqlx "UPDATE uploads SET created_at = strftime('%s','now') - 31*86400 WHERE key = 'cleared/$KEY2'"
 cron
@@ -92,7 +92,7 @@ v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE key = 'cleared/$KEY2'"); [ "$v
 r2has "cleared/$KEY2"; [ $? = 1 ] && ok "31 days old: deleted from R2 for good" || bad "31d R2" "still there"
 v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE key = '${PH#/img/}' OR key = '$KEY2'"); [ "$v" = 0 ] && ok "no stray rows" || bad "stray" "$v"
 
-echo "Step 6 of 6: empty person pages get noindex"
+echo "Step 6 of 7: empty person pages get noindex"
 APP=$(sqlv "SELECT id AS v FROM apps WHERE hidden = 0 AND slug != 'sw1tcher' ORDER BY id LIMIT 1")
 sqlx "INSERT INTO revisions (app_id, user_id, summary, fields, data, created_at) VALUES ($APP, $CAL, 'Fixed a typo', '[\"about\"]', '{}', strftime('%s','now'))"
 [ "$(code "/people/$CAL")" = 200 ] && ok "edits-only person has a page" || bad "cal page" "$(code "/people/$CAL")"
@@ -113,6 +113,29 @@ sqlx "UPDATE apps SET shared_by = $CAL WHERE id = $APP"
 sqlx "UPDATE apps SET shared_by = $BEN, claimed_by = $CAL WHERE id = $APP"
 [ "$(noidx "/people/$CAL")" = no ] && ok "built an app: indexed" || bad "built index" "still noindex"
 v=$(curl -s "$B/robots.txt"); echo "$v" | grep -qi sitemap && bad "sitemap" "robots.txt names a sitemap: keep empty pages out of it" || ok "no sitemap to keep them out of"
+
+echo "Step 7 of 7: Delete now (for illegal content): gone for good at once, no private copy, uploads locked"
+r=$(curl -s "$B/js/admin.js"); echo "$r" | grep -q "btn('Delete now'" && echo "$r" | grep -q "delete_photo: n =>" && ok "back end has the Delete now button + confirm step" || bad "admin.js" "no Delete now"
+up prben "$FX/photo-exif.jpg" >/dev/null; PB=$(sqlv "SELECT photo AS v FROM users WHERE id = $BEN"); KB=${PB#/img/}
+[ "$(code "$PB")" = 200 ] && ok "Ben has a photo up" || bad "ben photo" "$PB"
+r=$(act prcal $BEN delete_photo); echo "$r" | grep -q 'Moderators only' && ok "non-moderator can't Delete now" || bad "non-mod delete" "$r"
+r=$(act prmod2 $MOD delete_photo); echo "$r" | grep -q 'Only the admin' && ok "a moderator can't Delete now another moderator's photo" || bad "mod vs mod delete" "$r"
+r=$(act prmod $BEN delete_photo); echo "$r" | grep -q '"ok":true' && ok "moderator pressed Delete now" || bad "delete" "$r"
+[ "$(code "$PB")" = 404 ] && ok "photo off the site (404)" || bad "public after delete" "$(code "$PB")"
+r2has "$KB"; [ $? = 1 ] && ok "public R2 file deleted" || bad "R2 public" "still there"
+r2has "cleared/$KB"; [ $? = 1 ] && ok "no private copy kept in R2" || bad "R2 private" "a copy was kept"
+v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE user_id = $BEN AND (key = '$KB' OR key = 'cleared/$KB')"); [ "$v" = 0 ] && ok "no uploads rows left" || bad "rows" "$v"
+v=$(sqlv "SELECT photo_locked||':'||COALESCE(photo,'') AS v FROM users WHERE id = $BEN"); [ "$v" = "1:" ] && ok "photo gone + uploads locked" || bad "locked" "$v"
+r=$(up prben "$FX/photo-exif.jpg"); echo "$r" | grep -q 'took down your photo' && ok "locked: can't upload a new one" || bad "upload after delete" "$r"
+v=$(sqlv "SELECT action||':'||actor_id AS v FROM mod_log WHERE target_type='user' AND target_id = $BEN ORDER BY id DESC LIMIT 1"); [ "$v" = "delete_photo:$MOD" ] && ok "delete_photo in the mod log (who did it)" || bad "log" "$v"
+r=$(act prmod $BEN delete_photo); echo "$r" | grep -q 'No photo to delete' && ok "nothing left: 409" || bad "delete twice" "$r"
+# Ana's photo was cleared earlier (private copy, 29 days old): Delete now wipes that copy too
+v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE key = 'cleared/$KEY'"); [ "$v" = 1 ] && r2has "cleared/$KEY" && ok "Ana has a private copy from an earlier Clear" || bad "ana copy" "$v"
+r=$(as prmod GET "/api/admin/users?q=Ana"); echo "$r" | python3 -c "import json,sys;u=[x for x in json.load(sys.stdin)['users'] if x['name']=='Ana Ruiz'][0];sys.exit(0 if u['photo_kept'] is True and u['photo'] is None else 1)" && ok "back end shows a kept copy (so Delete now shows)" || bad "photo_kept" "$r"
+r=$(act prmod $ANA delete_photo); echo "$r" | grep -q '"ok":true' && ok "Delete now on a cleared photo" || bad "delete kept" "$r"
+r2has "cleared/$KEY"; [ $? = 1 ] && ok "private copy deleted from R2 at once" || bad "R2 kept" "still there"
+v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE user_id = $ANA AND key GLOB 'cleared/*'"); [ "$v" = 0 ] && ok "private copy row gone" || bad "kept row" "$v"
+r=$(as prmod GET "/api/admin/users?q=Ana"); echo "$r" | python3 -c "import json,sys;u=[x for x in json.load(sys.stdin)['users'] if x['name']=='Ana Ruiz'][0];sys.exit(0 if u['photo_kept'] is False and u['photo_locked'] is True else 1)" && ok "back end: no kept copy, still locked" || bad "after" "$r"
 
 rm -f /tmp/djas-phr-*.jar /tmp/djas-phr-obj
 echo; echo "Done: $P pass, $F fail"

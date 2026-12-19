@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219ph';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219sh';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -105,7 +105,7 @@ const VIEWS = {
     const r = await api('/api/admin/log');
     $('#count').textContent = 'Last ' + plural(r.log.length, 'action');
     const WORD = { hide: 'hid', unhide: 'unhid', remove: 'removed', delete_comment: 'deleted a comment:', delete: 'deleted a comment:', lock: 'locked', unlock: 'unlocked',
-      revert: 'reverted', ban: 'banned', unban: 'unbanned', make_mod: 'made a moderator:', remove_mod: 'removed a moderator:', dismiss: 'cleared reports on', link_ok: 'marked the link fine:', edit_locked: 'edited a locked page:', remove_video: 'took off a walkthrough on', clear_photo: 'cleared the photo of', clear_profile: 'cleared the profile text of', allow_photo: 'allowed a new photo for' };
+      revert: 'reverted', ban: 'banned', unban: 'unbanned', make_mod: 'made a moderator:', remove_mod: 'removed a moderator:', dismiss: 'cleared reports on', link_ok: 'marked the link fine:', edit_locked: 'edited a locked page:', remove_video: 'took off a walkthrough on', clear_photo: 'cleared the photo of', delete_photo: 'deleted for good the photo of', clear_profile: 'cleared the profile text of', allow_photo: 'allowed a new photo for' };
     return list(r.log.map(l => row(`${esc(l.who || 'someone')} ${esc(WORD[l.action] || l.action)} ${esc(l.detail || '')}`,
       `${pill(l.target_type)} ${when(l.created_at)}`, '', '')), 'No moderator actions yet.');
   },
@@ -124,6 +124,7 @@ function userActs(u) {
   if (u.role === 'user' || me.admin) h += u.banned ? btn('Unban', { u: u.id, ua: 'unban', name: u.name }) : btn('Ban', { u: u.id, ua: 'ban', name: u.name }, 'warnbtn');
   if (u.role === 'user' || me.admin) {
     if (u.photo) h += btn('Clear photo', { u: u.id, ua: 'clear_photo', name: u.name });
+    if (u.photo || u.photo_kept) h += btn('Delete now', { u: u.id, ua: 'delete_photo', name: u.name }, 'warnbtn');
     if (u.photo_locked) h += btn('Allow a new photo', { u: u.id, ua: 'allow_photo', name: u.name });
     const p = u.profile || {};
     if (p.heading || p.bio || p.social || p.site) h += btn('Clear profile text', { u: u.id, ua: 'clear_profile', name: u.name });
@@ -150,6 +151,7 @@ const CONFIRM = {
   ban: n => `Ban ${n}? They can still read the site but can't post, edit, vote or report.`,
   make_mod: n => `Make ${n} a moderator?`,
   clear_photo: n => `Clear ${n}'s photo? It comes off the site now and is kept privately for 30 days, then deleted. They can't add a new photo until a moderator allows it.`,
+  delete_photo: n => `Delete ${n}'s photo for good, right now? Use this for illegal content. No private copy is kept (a copy kept from an earlier Clear is deleted too), and this can't be undone. They can't add a new photo until a moderator allows it.`,
   allow_photo: n => `Let ${n} add a photo again?`, clear_profile: n => `Clear ${n}'s heading, description and links?`, remove_mod: n => `Remove ${n} as a moderator?`,
 };
 
@@ -173,7 +175,7 @@ const CONFIRM = {
     b.disabled = true;
     try {
       if (b.dataset.a) await api('/api/admin/act', { method: 'POST', body: { type: b.dataset.t, id: Number(b.dataset.id), action: act } });
-      else await api('/api/admin/user', { method: 'POST', body: { id: Number(b.dataset.u), action: act, reason } });
+      else { const r = await api('/api/admin/user', { method: 'POST', body: { id: Number(b.dataset.u), action: act, reason } }); if (r && r.more) { toast(r.message); await refreshCounts(); return show(); } }
       toast('Done. Logged.');
       await refreshCounts(); show();
     } catch (x) { toast(x.message); b.disabled = false; }

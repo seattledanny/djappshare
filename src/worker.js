@@ -1663,6 +1663,7 @@ async function adminUsers(env, user, url) {
   const emailSearch = user.admin ? `OR u.email LIKE ?2 ESCAPE '\\'` : '';
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
       u.photo, u.photo_locked, u.heading, u.bio, u.social_url, u.site_url,
+      (SELECT COUNT(*) FROM uploads up WHERE up.user_id = u.id AND up.key GLOB 'cleared/*') AS kept,
       (SELECT COUNT(*) FROM revisions r WHERE r.user_id = u.id) AS edits,
       (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id) AS comments,
       (SELECT COUNT(*) FROM apps a WHERE a.shared_by = u.id) AS started,
@@ -1675,7 +1676,7 @@ const userRow = (r, env, viewer) => ({
   id: r.id, name: r.name || r.github_login || 'no name yet', github_login: r.github_login || null,
   email: viewer.admin ? (r.email || null) : null, role: roleOf(r, env), banned: !!r.banned_at, banned_at: r.banned_at, banned_reason: r.banned_reason || '',
   created_at: r.created_at, edits: r.edits, comments: r.comments, started: r.started, reported: r.reported, me: r.id === viewer.id,
-  photo: photoOf(r), photo_locked: !!r.photo_locked, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
+  photo: photoOf(r), photo_locked: !!r.photo_locked, photo_kept: !!r.kept, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
 });
 
 async function adminMods(env, user) {
@@ -1743,16 +1744,32 @@ async function adminUser(req, env, user) {
   needMod(user);
   const b = await body(req);
   const id = Number(b.id), action = b.action;
-  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod', 'clear_photo', 'clear_profile', 'allow_photo'].includes(action)) fail(400, 'Bad request.');
+  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod', 'clear_photo', 'delete_photo', 'clear_profile', 'allow_photo'].includes(action)) fail(400, 'Bad request.');
   const t = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
   if (!t) fail(404, 'Not found.');
   if (t.id === user.id) fail(400, 'You can\'t do that to yourself.');
   const role = roleOf(t, env), name = t.name || t.github_login || `user ${t.id}`, reason = clean(b.reason, 160);
   if (role === 'admin') fail(403, 'Nobody can change the admin.');
   const stmts = [];
-  if (action === 'clear_photo' || action === 'clear_profile' || action === 'allow_photo') {   // a bad photo or bad words: moderators clear them (logged)
+  let more = false;
+  if (action === 'clear_photo' || action === 'delete_photo' || action === 'clear_profile' || action === 'allow_photo') {   // a bad photo or bad words: moderators clear them (logged)
     if (role === 'moderator' && !user.admin) fail(403, 'Only the admin can clear a moderator\'s profile.');
-    if (action === 'clear_photo') {   // also locks new uploads until a moderator allows them again (anti-bot)
+    if (action === 'delete_photo') {
+      // Delete now (Danny 12/19, for illegal content): gone for good right away, no private copy. Also wipes a copy
+      // kept by an earlier Clear, and locks uploads like Clear. Order: lock (so no new upload can land), read what is
+      // there now, delete the files, then the rows. If a file won't delete, its row stays, so pressing again finds it.
+      // (a new upload can't land once locked: its save needs photo_locked = 0)
+      const keptOf = async () => (await env.DB.prepare("SELECT key FROM uploads WHERE user_id = ? AND key GLOB 'cleared/*' LIMIT 51").bind(id).all()).results.map(r => r.key);
+      if (!photoOf(t) && !(await keptOf()).length) fail(409, 'No photo to delete.');
+      await env.DB.prepare('UPDATE users SET photo_locked = 1 WHERE id = ?').bind(id).run();
+      const cur = await env.DB.prepare('SELECT photo FROM users WHERE id = ?').bind(id).first();
+      const kept = await keptOf(), live = photoOf(cur);
+      more = kept.length > 50;
+      const keys = [...kept.slice(0, 50), ...(live && live.startsWith('/img/') ? [live.slice('/img/'.length)] : [])];   // private copies first, the live file last
+      for (const k of keys) await env.SHOTS.delete(k);
+      stmts.push(env.DB.prepare('UPDATE users SET photo = NULL, photo_locked = 1, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), id, cur ? cur.photo ?? null : null));
+      if (keys.length) stmts.push(env.DB.prepare(`DELETE FROM uploads WHERE user_id = ? AND key IN (${keys.map(() => '?').join(',')})`).bind(id, ...keys));
+    } else if (action === 'clear_photo') {   // also locks new uploads until a moderator allows them again (anti-bot)
       if (!photoOf(t)) fail(409, 'No photo to clear.');
       // only the photo the moderator saw: if they uploaded a new one meanwhile, stop (the new one would be missed)
       const r = await env.DB.prepare('UPDATE users SET photo = NULL, photo_locked = 1, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), id, t.photo).run();
@@ -1768,6 +1785,7 @@ async function adminUser(req, env, user) {
     await env.DB.batch(stmts);
     if (action === 'clear_photo') await keepClearedPhoto(env, photoOf(t), id);
     await dropPersonCache(env, id);
+    if (more) return json({ ok: true, more: true, message: 'Deleted 50 kept copies. More are left: press Delete now again.' });
     return json({ ok: true });
   }
   if (action === 'ban' || action === 'unban') {
@@ -1800,6 +1818,68 @@ async function adminUser(req, env, user) {
   return json({ ok: true });
 }
 
+// ---------- share tags (Danny 12/19): what Facebook, X and iMessage show for a link ----------
+// They are in the HTML the server sends (link previews don't run JS). Every page: canonical (www), og:*, twitter:card.
+// Pages: site card (Sloane's /og-card.png, plus the square one). App pages: first screenshot. Person pages: their photo.
+// All values are escaped here; the templates carry no share tags of their own (any left over are dropped).
+const SITE_NAME = 'DJ AppShare';
+const SITE_DESC = 'The DJ app wiki. A public list of tools made by working DJs. Anyone can add an app or fix a page.';
+const CARD_ALT = 'DJ AppShare - the DJ app wiki. Tools built by working DJs.';
+const siteBase = env => (env.SITE_URL || '').replace(/\/+$/, '');
+const escAttr = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+// our own files (/img/..., /og-card.png) get the site address; anything else must already be https
+function shareImg(env, u) {
+  if (typeof u !== 'string' || !u) return null;
+  if (/^\/[^/\\]/.test(u)) return siteBase(env) + u;
+  try { const x = new URL(u); return x.protocol === 'https:' ? x.href : null; } catch { return null; }
+}
+const siteCard = env => [
+  { url: `${siteBase(env)}/og-card.png`, w: 1200, h: 630, alt: CARD_ALT },
+  { url: `${siteBase(env)}/og-card-square.png`, w: 1200, h: 1200, alt: CARD_ALT },
+];
+// m = { title, desc, path (null = no canonical/og:url, e.g. 404), type, img (url or null = site card), imgAlt, small (square photo) }
+function shareTags(env, m) {
+  const t = [], meta = (k, v, attr = 'property') => t.push(`<meta ${attr}="${k}" content="${escAttr(v)}">`);
+  const url = m.path ? siteBase(env) + m.path : null;
+  const desc = oneLine(m.desc || SITE_DESC, 300) || SITE_DESC;
+  meta('description', desc, 'name');
+  if (url) t.push(`<link rel="canonical" href="${escAttr(url)}">`);
+  meta('og:site_name', SITE_NAME);
+  meta('og:type', m.type || 'website');
+  meta('og:title', m.title || SITE_NAME);
+  meta('og:description', desc);
+  if (url) meta('og:url', url);
+  const imgs = m.img ? [{ url: m.img, alt: m.imgAlt || m.title || SITE_NAME }] : siteCard(env);
+  for (const i of imgs) {
+    meta('og:image', i.url);
+    if (i.url.startsWith('https:')) meta('og:image:secure_url', i.url);
+    if (i.w) { meta('og:image:width', String(i.w)); meta('og:image:height', String(i.h)); }
+    meta('og:image:alt', i.alt);
+  }
+  meta('twitter:card', m.img && m.small ? 'summary' : 'summary_large_image', 'name');
+  meta('twitter:title', m.title || SITE_NAME, 'name');
+  meta('twitter:description', desc, 'name');
+  meta('twitter:image', imgs[0].url, 'name');
+  meta('twitter:image:alt', imgs[0].alt, 'name');
+  return t.join('\n');
+}
+function withShare(res, env, m) {
+  const drop = { element(e) { e.remove(); } };
+  const out = new HTMLRewriter()
+    .on('meta[property^="og:"]', drop).on('meta[name^="twitter:"]', drop).on('meta[name="description"]', drop).on('link[rel="canonical"]', drop)
+    .on('head', { element(e) { e.append(shareTags(env, m), { html: true }); } })
+    .transform(res);
+  const r = new Response(out.body, out);
+  r.headers.delete('etag');   // the page changed: an old ETag must not let a browser keep the old tags
+  return r;
+}
+// plain pages served straight from public/ (path without .html or a trailing slash)
+const STATIC_SHARE = {
+  '/': { title: 'DJ AppShare — the DJ app wiki', desc: SITE_DESC },
+  '/about': { title: 'About — DJ AppShare', desc: 'What the DJ AppShare wiki is, how editing works, the rules, and how to report a problem.' },
+  '/submit': { title: 'Share an app — DJ AppShare', desc: 'Add a DJ app to the DJ AppShare wiki: a GitHub repo or a website.' },
+};
+
 // ---------- app page (server-filled title + inline data) ----------
 async function appPage(req, env, user, slug) {
   const data = await appDetail(env, user, slug);
@@ -1809,16 +1889,12 @@ async function appPage(req, env, user, slug) {
     return new Response(nf.body, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
   }
   const payload = JSON.stringify({ app: data, me: meJson(user, env) }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-  const desc = data.tagline;
-  const img = data.shots[0] ? (data.shots[0].startsWith('/') ? env.SITE_URL + data.shots[0] : data.shots[0]) : null;
-  const res = new HTMLRewriter()
-    .on('title', { element(e) { e.setInnerContent(`${data.name} — DJ AppShare`); } })
-    .on('meta[name="description"]', { element(e) { e.setAttribute('content', desc); } })
-    .on('meta[property="og:title"]', { element(e) { e.setAttribute('content', data.name); } })
-    .on('meta[property="og:description"]', { element(e) { e.setAttribute('content', desc); } })
-    .on('meta[property="og:image"]', { element(e) { if (img) e.setAttribute('content', img); else e.remove(); } })
+  const title = `${data.name} — DJ AppShare`;
+  const res = withShare(new HTMLRewriter()
+    .on('title', { element(e) { e.setInnerContent(title); } })
     .on('script#data', { element(e) { e.setInnerContent(payload, { html: true }); } })
-    .transform(tpl);
+    .transform(tpl), env, { title, desc: data.tagline || `${data.name}, a DJ app on DJ AppShare.`, path: `/app/${data.slug}`,
+    img: shareImg(env, data.shots[0]), imgAlt: `${data.name} screenshot` });
   const h = new Headers(res.headers);
   h.set('cache-control', 'no-store');
   return new Response(res.body, { status: 200, headers: h });
@@ -2072,25 +2148,28 @@ async function personApi(req, env, id) {
   });
 }
 // static page shells; the title is filled on the server
-async function shell(req, env, path, title, status = 200) {
+// share = { title, desc, path } for the share tags (see shareTags)
+async function shell(req, env, path, title, status = 200, share = {}) {
   const tpl = await env.ASSETS.fetch(new Request(new URL(path, req.url)));
   if (!tpl.ok && status === 200) throw new Error('page template missing: ' + path);
-  const res = title ? new HTMLRewriter().on('title', { element(e) { e.setInnerContent(title); } }).transform(tpl) : tpl;
+  const res = withShare(title ? new HTMLRewriter().on('title', { element(e) { e.setInnerContent(title); } }).transform(tpl) : tpl, env, { title, ...share });
   return new Response(res.body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }
-const notFound = (req, env) => shell(req, env, '/404', null, 404);
+const notFound = (req, env) => shell(req, env, '/404', 'Not found — DJ AppShare', 404, { path: null });
 const BOARD_TITLE = { apps: 'Top apps', builders: 'Top builders', contributors: 'Top contributors' };
+const BOARD_DESC = { apps: 'The DJ apps people like most on DJ AppShare.', builders: 'The DJs who build the most-liked apps on DJ AppShare.', contributors: 'The people who add apps and keep the DJ AppShare wiki going.' };
 async function personPage(req, env, id) {
   const d = await personData(env, id);
   if (!d) return notFound(req, env);
   const payload = JSON.stringify({ person: d }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const tpl = await env.ASSETS.fetch(new Request(new URL('/person-page', req.url)));
-  const res = new HTMLRewriter()
-    .on('title', { element(e) { e.setInnerContent(`${d.name} — DJ AppShare`); } })
-    .on('meta[name="description"]', { element(e) { e.setAttribute('content', `${d.name} on DJ AppShare: apps built, apps added and wiki edits.`); } })
+  const title = `${d.name} — DJ AppShare`, img = shareImg(env, d.avatar);
+  const res = withShare(new HTMLRewriter()
+    .on('title', { element(e) { e.setInnerContent(title); } })
     .on('script#data', { element(e) { e.setInnerContent(payload, { html: true }); } })
     .on('head', { element(e) { if (d.noindex) e.append('<meta name="robots" content="noindex">', { html: true }); } })
-    .transform(tpl);
+    .transform(tpl), env, { title, desc: /[A-Za-z0-9]/.test(d.line || '') ? `${d.line.replace(/[\s.!?]+$/, '')}. ${d.name} on DJ AppShare: apps built, apps added and wiki edits.` : `${d.name} on DJ AppShare: apps built, apps added and wiki edits.`,
+    path: `/people/${d.id}`, type: 'profile', img, imgAlt: `${d.name}'s photo`, small: true });
   const h = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
   if (d.noindex) h['x-robots-tag'] = 'noindex';
   return new Response(res.body, { status: 200, headers: h });
@@ -2230,9 +2309,12 @@ async function route(req, env) {
   // leaderboard + people pages and their read-only APIs: no sign-in lookup, nothing per-user
   if (m === 'GET' || m === 'HEAD') {
     let lm;
-    if (p === '/leaderboard' || p === '/leaderboard/') return shell(req, env, '/leaderboard-page', null);
-    if ((lm = p.match(/^\/leaderboard\/(apps|builders|contributors)\/?$/))) return shell(req, env, '/board-page', `${BOARD_TITLE[lm[1]]} — DJ AppShare`);
-    if (p === '/people' || p === '/people/') return shell(req, env, '/people-page', null);
+    if (p === '/leaderboard' || p === '/leaderboard/') return shell(req, env, '/leaderboard-page', 'Leaderboard — DJ AppShare', 200,
+      { desc: 'The DJ apps people like most on DJ AppShare, and the people who build them and keep the wiki going.', path: '/leaderboard' });
+    if ((lm = p.match(/^\/leaderboard\/(apps|builders|contributors)\/?$/))) return shell(req, env, '/board-page', `${BOARD_TITLE[lm[1]]} — DJ AppShare`, 200,
+      { desc: BOARD_DESC[lm[1]], path: `/leaderboard/${lm[1]}` });
+    if (p === '/people' || p === '/people/') return shell(req, env, '/people-page', 'People — DJ AppShare', 200,
+      { desc: 'Everyone who has built an app, added one, or fixed a page on DJ AppShare. A to Z, no ranks.', path: '/people' });
     if ((lm = p.match(/^\/(?:people|u)\/(\d{1,10})\/?$/))) return personPage(req, env, Number(lm[1]));
     if (p === '/api/leaderboard') return leaderboard(req, env, url);
     if ((lm = p.match(/^\/api\/leaderboard\/(apps|builders|contributors)$/))) return leaderboardFull(req, env, url, lm[1]);
@@ -2261,7 +2343,8 @@ async function route(req, env) {
     if (!old || old.hidden === 2) return Response.redirect(`${env.SITE_URL || url.origin}/${mm[1]}/${MOVED[mm[2]]}${mm[3] || ''}${url.search}`, 301);
   }
   if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/?$/)) && m === 'GET') return appPage(req, env, user, mm[1]);
-  if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/history\/?$/)) && m === 'GET') return env.ASSETS.fetch(new Request(new URL('/history-page', req.url)));
+  if ((mm = p.match(/^\/app\/([a-z0-9-]{1,60})\/history\/?$/)) && m === 'GET') return shell(req, env, '/history-page', 'Page history — DJ AppShare', 200,
+    { desc: 'Every edit to this DJ AppShare page.', path: `/app/${mm[1]}/history` });
 
   if (p === '/api/me' && m === 'GET') return json(meJson(user, env));
   if (p === '/api/me/name' && m === 'POST') return setName(req, env, user);
@@ -2328,6 +2411,11 @@ async function staticAsset(req, env) {
   if (res.status === 200 && (p.startsWith('/js/') || p === '/style.css') && !res.headers.get('cache-control')) res.headers.set('cache-control', 'public, max-age=300');
   res.headers.set('x-content-type-options', 'nosniff');
   res.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+  if ((res.status === 200 || res.status === 404) && (res.headers.get('content-type') || '').includes('text/html')) {
+    const key = p.replace(/\.html$/, '').replace(/\/+$/, '').replace(/^\/index$/, '') || '/';
+    const page = res.status === 200 && STATIC_SHARE[key];
+    return withShare(res, env, page ? { ...page, path: key } : { title: res.status === 404 ? 'Not found — DJ AppShare' : SITE_NAME, path: null });   // keeps status + headers, drops content-length
+  }
   return res;
 }
 

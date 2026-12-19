@@ -1,5 +1,7 @@
 // apex -> www redirect on every path, and www pages/files served without a sign-in lookup. Run: node scripts/apex-test.mjs
-import w from '../src/worker.js';
+// plain Node has no HTMLRewriter (the share tags use it): a pass-through stand-in; the share tags are tested in share-test.sh
+globalThis.HTMLRewriter ??= class { on() { return this; } transform(r) { return r; } };
+const { default: w } = await import('../src/worker.js');   // after the stand-in above
 let bad = 0;
 const assets = { fetch: async r => new Response('<p>asset ' + new URL(r.url).pathname + '</p>', { headers: { 'content-type': new URL(r.url).pathname.endsWith('.css') ? 'text/css' : 'text/html' } }) };
 const DB = { prepare() { throw new Error('D1 should not be touched for static files'); } };
