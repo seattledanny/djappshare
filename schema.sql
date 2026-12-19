@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS apps (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS apps_shared_by ON apps(shared_by, created_at);
+CREATE INDEX IF NOT EXISTS apps_claimed ON apps(claimed_by);
 
 CREATE TABLE IF NOT EXISTS votes (
   app_id INTEGER NOT NULL,
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS votes (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (app_id, user_id)
 );
+CREATE INDEX IF NOT EXISTS votes_time ON votes(created_at);
 
 CREATE TABLE IF NOT EXISTS comments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -119,6 +121,7 @@ CREATE TABLE IF NOT EXISTS videos (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS videos_app ON videos(app_id);
+CREATE INDEX IF NOT EXISTS videos_by ON videos(added_by, created_at);
 
 CREATE TABLE IF NOT EXISTS reports (
   target_type TEXT NOT NULL,   -- 'app' | 'comment' | 'video'
@@ -157,6 +160,7 @@ CREATE TABLE IF NOT EXISTS revisions (
 CREATE INDEX IF NOT EXISTS revisions_app ON revisions(app_id, id);
 CREATE INDEX IF NOT EXISTS revisions_user ON revisions(user_id, created_at);
 CREATE INDEX IF NOT EXISTS revisions_time ON revisions(created_at);
+CREATE INDEX IF NOT EXISTS revisions_revert ON revisions(app_id, revert_of);
 
 -- Moderation: every moderator/admin action.
 CREATE TABLE IF NOT EXISTS mod_log (

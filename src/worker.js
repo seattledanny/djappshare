@@ -726,7 +726,7 @@ async function appDetail(env, user, slug) {
   return appJson(a, {
     clicks,
     voted, comments_list: comments, videos, can_remove: await canRemove(env, user, a), can_claim: canClaim, is_owner: isOwner,
-    is_builder: !!user && user.id === a.claimed_by, locked: builderish ? [] : lockedKeys(a), ...wiki,
+    is_builder: !!user && user.id === a.claimed_by, locked: builderish ? [] : lockedFor(user, a), ...wiki,
   });
 }
 
@@ -886,6 +886,14 @@ function lockedKeys(a) {
   return ['builder_name', 'builder_line', 'builder_links', 'website_url', 'support_url', 'status'];
 }
 // A moderator's page lock stops everyone except moderators and the page's claimed builder (Danny, 12/18).
+// Released / Beta (Danny 12/18): only the claimed builder, moderators or the admin. On an unclaimed page a regular
+// user can't change it (the sharer still picks it on the Share form). This is the one place that decides.
+function lockedFor(user, a) {
+  if (isBuilderOf(user, a)) return [];
+  const keys = lockedKeys(a).filter(k => k !== 'status');
+  if (!(user && user.mod)) keys.push('status');
+  return keys;
+}
 const lockFree = (user, a) => !!user && (user.mod || (!!a.claimed_by && user.id === a.claimed_by));
 const isBuilderOf = (user, a) => !!user && (user.admin || (!!a.claimed_by && user.id === a.claimed_by));
 const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
@@ -996,12 +1004,12 @@ async function editApp(req, env, user, slug) {
   if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
   const { a, b, baseRev, before } = await startEdit(req, env, user, slug);
   const after = { ...before };
-  const locked = isBuilderOf(user, a) ? [] : lockedKeys(a);
+  const locked = lockedFor(user, a);
   for (const k of Object.keys(WIKI_CHECK)) {
     if (!(k in b)) continue;
     const v = k === 'shots' ? shotList(b[k], before.shots) : WIKI_CHECK[k](b[k]);
     if (locked.includes(k) && !same(v, before[k])) fail(403, k === 'support_url' ? 'Only the builder can add a Support link. Claim the page first.'
-      : k === 'status' ? 'The builder claimed this page. Only they can change Released or Beta.'
+      : k === 'status' ? (a.claimed_by ? 'The builder claimed this page. Only they (or a moderator) can change Released or Beta.' : 'Only the builder (once they claim this page) or a moderator can change Released or Beta.')
       : 'The builder claimed this page. Only they can change the Built by box and the links.');
     after[k] = v;
   }
@@ -1037,7 +1045,7 @@ async function revert(req, env, user, slug) {
   let target;
   try { target = JSON.parse(r.data); } catch { fail(500, 'That version is damaged.'); }
   const after = { ...before };
-  const locked = isBuilderOf(user, a) ? [] : lockedKeys(a);
+  const locked = lockedFor(user, a);
   for (const k of WIKI_KEYS) {
     if (!(k in target) || locked.includes(k)) continue;
     if (k === 'videos') { after.videos = Array.isArray(target.videos) ? target.videos : before.videos; continue; }
@@ -1064,7 +1072,7 @@ async function history(env, user, slug) {
   const vids = await env.DB.prepare('SELECT id, title, url, provider FROM videos WHERE app_id = ? AND hidden IN (0, 3)').bind(a.id).all();
   const builder = a.claimed_by;
   return json({
-    app: { slug: a.slug, name: a.name, source: a.source, claimed: !!a.claimed_by, started_by: a.shared_name || 'someone', locked: isBuilderOf(user, a) ? [] : lockedKeys(a) },
+    app: { slug: a.slug, name: a.name, source: a.source, claimed: !!a.claimed_by, started_by: a.shared_name || 'someone', locked: lockedFor(user, a) },
     revisions: results.map(r => ({
       id: r.id, summary: r.summary, fields: arr(r.fields), revert_of: r.revert_of, created_at: r.created_at,
       who: r.who || 'someone', builder: !!builder && r.user_id === builder, data: parse(r.data),
@@ -1642,6 +1650,208 @@ async function topClicks(env, url) {
   return json({ range: all ? 'all' : '30', total, apps: results.map(r => ({ ...r, status: appStatus(r.status) })) }, 200, { 'cache-control': 'public, max-age=60' });
 }
 
+// ---------- leaderboard + people (12/18) ----------
+// Rolling windows, UTC: week = last 7 days, month = last 30 days, all = all time. The same rule on every board.
+// Hidden or removed apps (hidden > 0), banned users and the DJ AppShare seed account (role 'seed') never show. Ties share a rank (5, 5, 7), ties A–Z by name.
+// Nothing here is per-user, so the board API can sit in the edge cache for 5 minutes.
+const PERIODS = { week: 7, month: 30, all: 0 };
+const BOARDS = ['apps', 'builders', 'contributors'];
+const BOARD_PAGE = 25;
+const periodOf = v => (v in PERIODS ? v : 'month');
+const sinceOf = period => PERIODS[period] ? { t: now() - PERIODS[period] * DAY, day: dayNo() - PERIODS[period] } : { t: -1, day: -1 };
+const nameOf = r => r.name || r.github_login || null;
+// only GitHub photos, only https
+const avatarOf = u => { try { const x = new URL(u || ''); return x.protocol === 'https:' && x.hostname.endsWith('.githubusercontent.com') ? x.href : null; } catch { return null; } };
+const sortKey = n => String(n || '').replace(/^dj\s+/i, '').toLowerCase();
+function ranked(rows) { // rows already sorted by score desc, name A–Z
+  let last = null, rank = 0;
+  rows.forEach((r, i) => { if (r.score !== last) { rank = i + 1; last = r.score; } r.rank = rank; });
+  return rows;
+}
+const byScore = (a, b) => b.score - a.score || sortKey(a.name).localeCompare(sortKey(b.name));
+// A wiki edit counts unless: it's the page's starting row, it's a walkthrough add (counted as a walkthrough),
+// a later restore undid it, or it's someone restoring away their own edit. Only on visible apps.
+const COUNTED_EDIT = `r.summary NOT IN ('Started the page', 'Added a walkthrough', 'Pinned the builder''s walkthrough')
+  AND NOT EXISTS (SELECT 1 FROM revisions x WHERE x.app_id = r.app_id AND x.revert_of IS NOT NULL AND x.id > r.id AND x.revert_of < r.id)
+  AND NOT (r.revert_of IS NOT NULL AND EXISTS (SELECT 1 FROM revisions y WHERE y.app_id = r.app_id AND y.user_id = r.user_id AND y.id > r.revert_of AND y.id < r.id))`;
+
+async function scoreApps(env, period, by) {
+  const s = sinceOf(period);
+  const sub = by === 'clicks'
+    ? `SELECT app_id, SUM(n) AS n FROM clicks WHERE kind = 'out' AND day > ?1 GROUP BY app_id`
+    : `SELECT app_id, COUNT(*) AS n FROM votes WHERE created_at > ?1 GROUP BY app_id`;
+  const { results } = await env.DB.prepare(
+    `SELECT a.slug, a.name, a.tagline, a.status, a.shots, a.builder_name, a.claimed_by, a.source, a.downloads, a.stars, s.n,
+            CASE WHEN u.id IS NOT NULL AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' THEN a.claimed_by END AS builder_id, COALESCE(u.name, u.github_login) AS claimer
+     FROM (${sub}) s JOIN apps a ON a.id = s.app_id LEFT JOIN users u ON u.id = a.claimed_by
+     WHERE a.hidden = 0 AND s.n > 0`).bind(by === 'clicks' ? s.day : s.t).all();
+  return ranked(results.map(a => ({
+    slug: a.slug, name: a.name, tagline: a.tagline, status: appStatus(a.status), shot: arr(a.shots)[0] || null,
+    builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, score: a.n,
+    source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null,
+  })).sort(byScore));
+}
+
+async function scoreBuilders(env, period) {
+  const s = sinceOf(period);
+  const { results } = await env.DB.prepare(
+    `WITH v AS (SELECT app_id, COUNT(*) AS n FROM votes WHERE created_at > ?1 GROUP BY app_id),
+          c AS (SELECT app_id, SUM(n) AS n FROM clicks WHERE kind = 'out' AND day > ?2 GROUP BY app_id)
+     SELECT u.id, u.name, u.github_login, u.avatar_url, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
+     FROM apps a JOIN users u ON u.id = a.claimed_by LEFT JOIN v ON v.app_id = a.id LEFT JOIN c ON c.app_id = a.id
+     WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed'`).bind(s.t, s.day).all();
+  const m = new Map();
+  for (const r of results) {
+    const b = m.get(r.id) || { id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url) || avatarOf(r.builder_avatar), apps: [], votes: 0, clicks: 0 };
+    b.apps.push({ name: r.app, n: r.votes + r.clicks }); b.votes += r.votes; b.clicks += r.clicks;
+    m.set(r.id, b);
+  }
+  const all = [...m.values()].filter(b => b.name);
+  const rows = all.map(b => ({ ...b, apps: b.apps.sort((x, y) => y.n - x.n || x.name.localeCompare(y.name)).map(x => x.name), score: b.votes + b.clicks }))
+    .filter(b => b.score > 0).sort(byScore);
+  return { rows: ranked(rows), claimed_any: all.length > 0 };
+}
+
+// apps added, counted wiki edits (+ distinct pages), walkthroughs per user since t. Banned users left out.
+async function contribCounts(env, t, uid = null) {
+  const { results } = await env.DB.prepare(
+    `WITH ad AS (SELECT shared_by AS uid, COUNT(*) AS n FROM apps WHERE hidden = 0 AND created_at > ?1 GROUP BY shared_by),
+          ed AS (SELECT r.user_id AS uid, COUNT(*) AS n, COUNT(DISTINCT r.app_id) AS pages FROM revisions r JOIN apps a ON a.id = r.app_id AND a.hidden = 0
+                 WHERE r.created_at > ?1 AND ${COUNTED_EDIT} GROUP BY r.user_id),
+          wk AS (SELECT v.added_by AS uid, COUNT(*) AS n FROM videos v JOIN apps a ON a.id = v.app_id AND a.hidden = 0
+                 WHERE v.hidden = 0 AND v.created_at > ?1 GROUP BY v.added_by)
+     SELECT u.id, u.name, u.github_login, u.avatar_url, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
+     FROM users u LEFT JOIN ad ON ad.uid = u.id LEFT JOIN ed ON ed.uid = u.id LEFT JOIN wk ON wk.uid = u.id
+     WHERE u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND (ad.n > 0 OR ed.n > 0 OR wk.n > 0) AND (?2 IS NULL OR u.id = ?2)`).bind(t, uid).all();
+  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url), added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
+}
+async function scoreContributors(env, period) {
+  const rows = (await contribCounts(env, sinceOf(period).t)).map(({ pages, ...c }) => ({ ...c, score: c.added + c.edits + c.walks }));
+  return ranked(rows.sort(byScore));
+}
+
+async function boardRows(env, board, period, by) {
+  if (board === 'apps') return { rows: await scoreApps(env, period, by) };
+  if (board === 'builders') return scoreBuilders(env, period);
+  return { rows: await scoreContributors(env, period) };
+}
+
+// Board API, edge-cached 5 min on the live site (Cache API: a Worker's own responses aren't cached otherwise).
+async function cachedJson(req, env, key, make) {
+  const live = /^https:/.test(env.SITE_URL || '') && typeof caches !== 'undefined';
+  const ck = new Request(new URL(key, env.SITE_URL || req.url).href);
+  if (live) { const hit = await caches.default.match(ck); if (hit) return hit; }
+  const res = json(await make(), 200, { 'cache-control': 'public, max-age=300' });
+  if (live) await caches.default.put(ck, res.clone());
+  return res;
+}
+async function leaderboard(req, env, url) {
+  const period = periodOf(url.searchParams.get('period'));
+  const by = url.searchParams.get('by') === 'clicks' ? 'clicks' : 'votes';
+  return cachedJson(req, env, `/api/leaderboard?period=${period}&by=${by}`, async () => {
+    const [apps, builders, contributors] = await Promise.all(BOARDS.map(b => boardRows(env, b, period, by)));
+    return { period, by, apps: apps.rows.slice(0, 5), builders: builders.rows.slice(0, 5), claimed_any: builders.claimed_any, contributors: contributors.rows.slice(0, 5) };
+  });
+}
+async function leaderboardFull(req, env, url, board) {
+  const period = periodOf(url.searchParams.get('period'));
+  const by = board === 'apps' && url.searchParams.get('by') === 'clicks' ? 'clicks' : 'votes';
+  // whole pages only, so odd offsets can't each miss the cache
+  const offset = Math.floor(Math.max(0, Math.min(5000, Number(url.searchParams.get('offset')) || 0)) / BOARD_PAGE) * BOARD_PAGE;
+  return cachedJson(req, env, `/api/leaderboard/${board}?period=${period}&by=${by}&offset=${offset}`, async () => {
+    const r = await boardRows(env, board, period, by);
+    return { board, period, by, total: r.rows.length, top: r.rows[0] ? r.rows[0].score : 0, offset, rows: r.rows.slice(offset, offset + BOARD_PAGE),
+      ...(board === 'builders' ? { claimed_any: r.claimed_any } : {}) };
+  });
+}
+
+// People: everyone with a public action (shared an app, a counted edit, a walkthrough, or a claimed app). A–Z, no ranks.
+async function claimedApps(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT a.claimed_by AS uid, a.name, a.builder_avatar FROM apps a JOIN users u ON u.id = a.claimed_by
+     WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' ORDER BY a.votes DESC, a.name ASC`).all();
+  const m = new Map();
+  for (const r of results) { const x = m.get(r.uid) || { apps: [], avatar: avatarOf(r.builder_avatar) }; x.apps.push(r.name); m.set(r.uid, x); }
+  return m;
+}
+async function people(env) {
+  const [counts, built] = await Promise.all([contribCounts(env, -1), claimedApps(env)]);
+  const m = new Map(counts.map(c => [c.id, { ...c, built: [] }]));
+  const missing = [...built.keys()].filter(id => !m.has(id));
+  if (missing.length) {
+    const { results } = await env.DB.prepare(`SELECT id, name, github_login, avatar_url FROM users WHERE banned_at IS NULL AND IFNULL(role, '') != 'seed' AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
+    for (const u of results) if (nameOf(u)) m.set(u.id, { id: u.id, name: nameOf(u), avatar: avatarOf(u.avatar_url), added: 0, edits: 0, pages: 0, walks: 0, built: [] });
+  }
+  for (const [id, b] of built) { const p = m.get(id); if (p) { p.built = b.apps; p.avatar = p.avatar || b.avatar; } }
+  const list = [...m.values()].sort((a, b) => sortKey(a.name).localeCompare(sortKey(b.name)) || a.id - b.id);
+  return { people: list };
+}
+
+// One person. Banned, unknown, or nothing public = 404 (no account lookups through this page).
+const PUBLIC_LINK_KINDS = ['site', 'github', 'instagram'];
+async function personData(env, id) {
+  const u = await env.DB.prepare('SELECT id, name, github_login, avatar_url, banned_at, role, created_at FROM users WHERE id = ?').bind(id).first();
+  if (!u || u.banned_at || u.role === 'seed' || !nameOf(u)) return null;   // the DJ AppShare seed account isn't a person
+  const all = (await contribCounts(env, -1, u.id))[0] || { added: 0, edits: 0, walks: 0 };
+  const APPCOLS = 'a.id, a.slug, a.name, a.tagline, a.status, a.category, a.shots, a.votes, a.source, a.downloads, a.stars, a.repo, a.website_url, a.download_url, a.builder_name, a.builder_line, a.builder_links, a.builder_avatar, a.claimed_by, a.created_at';
+  const { results: builtRows } = await env.DB.prepare(`SELECT ${APPCOLS} FROM apps a WHERE a.claimed_by = ? AND a.hidden = 0 ORDER BY a.votes DESC, a.name ASC`).bind(u.id).all();
+  const { results: addedRows } = await env.DB.prepare(
+    `SELECT ${APPCOLS}, CASE WHEN cu.id IS NOT NULL AND cu.banned_at IS NULL AND IFNULL(cu.role, '') != 'seed' THEN a.claimed_by END AS builder_id, COALESCE(cu.name, cu.github_login) AS claimer
+     FROM apps a LEFT JOIN users cu ON cu.id = a.claimed_by WHERE a.shared_by = ? AND a.hidden = 0 ORDER BY a.created_at DESC LIMIT 50`).bind(u.id).all();
+  if (!builtRows.length && !all.added && !all.edits && !all.walks) return null;
+  const { results: revs } = await env.DB.prepare(
+    `SELECT r.id, r.summary, r.fields, r.revert_of, r.created_at, a.slug, a.name FROM revisions r JOIN apps a ON a.id = r.app_id AND a.hidden = 0
+     WHERE r.user_id = ? AND r.summary != 'Started the page' ORDER BY r.id DESC LIMIT 10`).bind(u.id).all();
+  const edits = revs.map(r => ({ type: r.revert_of ? 'restore' : /walkthrough/.test(r.summary) ? (/^Took off/.test(r.summary) ? 'video_off' : 'video') : 'edit',
+    rev: r.id, slug: r.slug, app: r.name, what: [...new Set(arr(r.fields).filter(k => k !== 'videos').map(k => KEY_WORD[k]).filter(Boolean))], at: r.created_at }));
+  const adds = addedRows.slice(0, 10).map(a => ({ type: 'added', slug: a.slug, app: a.name, at: a.created_at }));
+  const recent = [...edits, ...adds].sort((x, y) => y.at - x.at).slice(0, 10);
+  const first = builtRows[0];
+  const links = [];
+  if (first) for (const l of arr(first.builder_links)) if (PUBLIC_LINK_KINDS.includes(l.kind) && /^https:\/\//.test(l.url || '') && !links.some(x => x.kind === l.kind)) links.push({ kind: l.kind, url: l.url });
+  if (u.github_login && !links.some(l => l.kind === 'github')) links.push({ kind: 'github', url: `https://github.com/${u.github_login}` });
+  const outLink = a => a.source === 'github' && a.repo ? { kind: 'GitHub', url: `https://github.com/${a.repo}` } : (a.website_url ? { kind: 'Site', url: a.website_url } : null);
+  const card = a => ({ slug: a.slug, name: a.name, tagline: a.tagline, status: appStatus(a.status), category: a.category, shot: arr(a.shots)[0] || null, votes: a.votes,
+    source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null });
+  const builtSlugs = new Set(builtRows.map(a => a.slug));
+  return {
+    id: u.id, name: nameOf(u), avatar: avatarOf(u.avatar_url) || (first && avatarOf(first.builder_avatar)), github_login: u.github_login || null,
+    line: first ? first.builder_line || null : null, links, since: u.created_at,
+    counts: { built: builtRows.length, added: all.added, edits: all.edits, walks: all.walks },
+    built: builtRows.map(a => ({ ...card(a), out: outLink(a) })),
+    added: addedRows.filter(a => !builtSlugs.has(a.slug)).map(a => ({ ...card(a), builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, added_at: a.created_at })),
+    recent,
+  };
+}
+async function personApi(req, env, id) {
+  return cachedJson(req, env, `/api/people/${id}`, async () => {
+    const d = await personData(env, id);
+    if (!d) fail(404, 'Not found.');   // not cached: cachedJson only stores what make() returns
+    return { person: d };
+  });
+}
+// static page shells; the title is filled on the server
+async function shell(req, env, path, title, status = 200) {
+  const tpl = await env.ASSETS.fetch(new Request(new URL(path, req.url)));
+  if (!tpl.ok && status === 200) throw new Error('page template missing: ' + path);
+  const res = title ? new HTMLRewriter().on('title', { element(e) { e.setInnerContent(title); } }).transform(tpl) : tpl;
+  return new Response(res.body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+const notFound = (req, env) => shell(req, env, '/404', null, 404);
+const BOARD_TITLE = { apps: 'Top apps', builders: 'Top builders', contributors: 'Top contributors' };
+async function personPage(req, env, id) {
+  const d = await personData(env, id);
+  if (!d) return notFound(req, env);
+  const payload = JSON.stringify({ person: d }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const tpl = await env.ASSETS.fetch(new Request(new URL('/person-page', req.url)));
+  const res = new HTMLRewriter()
+    .on('title', { element(e) { e.setInnerContent(`${d.name} — DJ AppShare`); } })
+    .on('meta[name="description"]', { element(e) { e.setAttribute('content', `${d.name} on DJ AppShare: apps built, apps added and wiki edits.`); } })
+    .on('script#data', { element(e) { e.setInnerContent(payload, { html: true }); } })
+    .transform(tpl);
+  return new Response(res.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
 // ---------- daily upkeep (cron): small batch per run, so every app gets checked about once a week ----------
 async function linkAlive(url) {
   try {
@@ -1767,10 +1977,25 @@ async function route(req, env) {
     return Response.redirect(env.SITE_URL + p + url.search, m === 'GET' || m === 'HEAD' ? 301 : 308);
   // the Worker runs first on every path (so the apex redirect above always fires); plain pages and files
   // go straight to the static assets, with no sign-in lookup. NEW WORKER ROUTES must live under
-  // /api, /app, /img or /admin, or add them to this test.
-  if (!/^\/(api|app|img|admin)(\/|$)/.test(p) && p !== '/admin.html') return staticAsset(req, env);
+  // /api, /app, /img, /admin, /leaderboard, /people or /u, or add them to this test.
+  // /popular (old "Most clicked" board) is now the Clicks switch on Top apps
+  if (/^\/popular(\.html|\/)?$/.test(p) && (m === 'GET' || m === 'HEAD')) return new Response(null, { status: 301, headers: { location: '/leaderboard/apps?by=clicks', 'cache-control': 'public, max-age=3600' } });
+  if (!/^\/(api|app|img|admin|leaderboard|people|u)(\/|$)/.test(p) && p !== '/admin.html') return staticAsset(req, env);
   if (p.startsWith('/img/') && m === 'GET') return serveImage(env, p.slice(5));
   if (p === '/api/auth/verify' && m === 'GET') return verifyPage(req);
+  // leaderboard + people pages and their read-only APIs: no sign-in lookup, nothing per-user
+  if (m === 'GET' || m === 'HEAD') {
+    let lm;
+    if (p === '/leaderboard' || p === '/leaderboard/') return shell(req, env, '/leaderboard-page', null);
+    if ((lm = p.match(/^\/leaderboard\/(apps|builders|contributors)\/?$/))) return shell(req, env, '/board-page', `${BOARD_TITLE[lm[1]]} — DJ AppShare`);
+    if (p === '/people' || p === '/people/') return shell(req, env, '/people-page', null);
+    if ((lm = p.match(/^\/(?:people|u)\/(\d{1,10})\/?$/))) return personPage(req, env, Number(lm[1]));
+    if (p === '/api/leaderboard') return leaderboard(req, env, url);
+    if ((lm = p.match(/^\/api\/leaderboard\/(apps|builders|contributors)$/))) return leaderboardFull(req, env, url, lm[1]);
+    if (p === '/api/people') return cachedJson(req, env, '/api/people', () => people(env));
+    if ((lm = p.match(/^\/api\/people\/(\d{1,10})$/))) return personApi(req, env, Number(lm[1]));
+  }
+  if (/^\/(leaderboard|people|u)(\/|$)/.test(p)) return notFound(req, env);
 
   if (m !== 'GET' && m !== 'HEAD' && !sameOrigin(req, env)) return err(403, 'Bad origin.');
   if (p === '/api/dev/sql') return devSql(req, env);

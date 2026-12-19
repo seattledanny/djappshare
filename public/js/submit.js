@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge } from './common.js?v=20261218px';
+import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261218fin';
 
 const qs = new URLSearchParams(location.search);
 const editSlug = qs.get('edit');
@@ -215,6 +215,7 @@ function wire() {
   const ready = boot({ cancel: true, search: false });
   setSrc(src);
   renderTags();
+  intro();
   await ready;
   signedLine();
   wire();

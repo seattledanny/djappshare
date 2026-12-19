@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/js/theme.js?v=20261218fin"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css?v=20261218fin">
+<title>People — DJ AppShare</title>
+<meta name="description" content="Everyone who has built an app, added one, or fixed a page on DJ AppShare. A to Z, no ranks.">
+<script type="module" src="/js/people.js?v=20261218fin"></script>
+</head>
+<body>
+<header class="top"></header>
+<main class="wrap">
+  <section class="lbhead">
+    <h1>People</h1>
+    <p>Everyone who has built an app, added one, or fixed a page. A to Z, no ranks. Tap a name to see their apps and edits.</p>
+  </section>
+  <div class="pfilter">
+    <form class="search" role="search" id="pform">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>
+      <input id="pq" type="search" aria-label="Find a person" placeholder="Find a person" autocomplete="off">
+    </form>
+    <div class="seg" data-name="who" role="group" aria-label="Show"><button type="button" data-v="all" aria-pressed="true">Everyone</button><button type="button" data-v="builders" aria-pressed="false">Builders</button></div>
+    <span class="hint" id="pcount" aria-live="polite">Loading…</span>
+  </div>
+  <nav class="azbar" id="az" aria-label="Jump to letter"></nav>
+  <div id="groups"></div>
+</main>
+<footer class="foot"></footer>
+</body>
+</html>

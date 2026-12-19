@@ -24,3 +24,4 @@ DEPLOY-STATUS.sh
 seed/*-shots/
 .import-github-shots/
 DEPLOY-PICTURES.sh
+DEPLOY-FINAL.sh

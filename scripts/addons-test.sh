@@ -78,5 +78,5 @@ sqlx "INSERT INTO clicks (app_id, day, kind, n) SELECT id, CAST(strftime('%s','n
 r=$(curl -s "$B/api/clicks/top"); echo "$r" | grep -q mf3d-fx-lab && bad "old clicks in 30-day board" "$r" || ok "40-day-old clicks not in last 30 days"
 r=$(curl -s "$B/api/clicks/top?range=all"); echo "$r" | python3 -c "import json,sys;a=json.load(sys.stdin)['apps'];sys.exit(0 if a[0]['slug']=='mf3d-fx-lab' and a[0]['n']==50 else 1)" && ok "all time includes them (FX Lab 50 on top)" || bad "all-time" "$r"
 r=$(curl -s $B/api/apps/mf3d-fx-lab | python3 -c "import json,sys;c=json.load(sys.stdin)['app']['clicks'];print(c['d30'],c['total'])"); [ "$r" = "0 50" ] && ok "page shows 0 last 30 days, 50 all time" || bad "page counts" "$r"
-[ "$(curl -s -o /dev/null -w '%{http_code}' $B/popular)" = 200 ] && ok "/popular page serves" || bad "/popular" x
+r=$(curl -s -o /dev/null -w '%{http_code}' $B/popular); [ "$r" = 301 ] && ok "/popular redirects (leaderboard)" || bad "/popular" "$r"
 echo "RESULT: $P passed, $F failed"

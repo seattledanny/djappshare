@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE } from './common.js?v=20261218px';
-import { openEditor } from './edit.js?v=20261218px';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261218fin';
+import { openEditor } from './edit.js?v=20261218fin';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -9,7 +9,7 @@ const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w 
 const fmtDur = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
 const LINK_ICON = { site: ['globe', 'Site'], github: ['gh', 'GitHub'], instagram: ['ig', 'Instagram'] };
 
-const SECTION_KEYS = { basics: ['name'], shots: ['shots'], about: ['about'], links: ['website_url', 'status'], builder: ['builder_line'], support: ['support_url'] };
+const SECTION_KEYS = { basics: ['name'], shots: ['shots'], about: ['about'], links: ['website_url'], builder: ['builder_line'], support: ['support_url'] };
 const SUPPORT_SITE = { 'buymeacoffee.com': 'Buy Me a Coffee', 'ko-fi.com': 'Ko-fi', 'github.com': 'GitHub Sponsors' };
 const num = n => Number(n || 0).toLocaleString('en-US');
 const isLocked = section => (a.locked || []).some(k => SECTION_KEYS[section].includes(k));
@@ -365,11 +365,12 @@ function wire() {
 }
 
 (async () => {
-  if (!a) { $('#main').innerHTML = '<p class="empty">Couldn\'t load this app.</p>'; return; }
+  if (!a) { $('#main').innerHTML = '<p class="empty">Couldn\'t load this app.</p>'; intro(); return; }
   // render now (no wait), then re-render once we know who's signed in
   state.me = boot0.me || state.me;
   const ready = boot({ me: boot0.me });
   render();
+  intro();
   await ready;
   wire();
   if (location.hash === '#comments' || location.hash === '#videos') $(location.hash)?.scrollIntoView();

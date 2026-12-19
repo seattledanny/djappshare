@@ -136,13 +136,22 @@ function headerHtml(opts) {
   return `<div class="wrap">
     <a class="mark" href="/"><i></i>DJ AppShare<span class="wikitag">wiki</span></a>
     ${search}
+    <nav class="mainnav" aria-label="Main">${navLinks(false)}</nav>
     <span class="grow"></span>
     <button class="themebtn" type="button" id="themebtn" aria-label="Switch to dark mode" title="Light / dark">
-      <svg class="moon"><use href="#moon"/></svg><svg class="sun"><use href="#sun"/></svg>
+      <svg class="moon"><use href="#moon"/></svg><svg class="sun"><use href="#sun"/></svg><span class="rainic" aria-hidden="true">ア</span>
     </button>
     <span id="who"></span>
     ${opts.cancel ? '<a class="btn ghost" href="/">Cancel</a>' : '<a class="btn primary" href="/submit">Share<span class="hide-s">&nbsp;an app</span></a>'}
-  </div>`;
+  </div>
+  <nav class="subnav" aria-label="Main (small screens)"><div class="wrap">${navLinks(true)}</div></nav>`;
+}
+// Leaderboard + People (12/18). The top bar shows them after the search; at 820 px and under, a slim row under the top bar adds Apps.
+function navLinks(withApps) {
+  const p = location.pathname;
+  const cur = p === '/' ? 'apps' : /^\/leaderboard(\/|$)/.test(p) ? 'board' : /^\/(people|u)(\/|$)/.test(p) ? 'people' : '';
+  const a = (k, href, t) => `<a href="${href}"${cur === k ? ' aria-current="page"' : ''}>${t}</a>`;
+  return (withApps ? a('apps', '/', 'Apps') : '') + a('board', '/leaderboard', 'Leaderboard') + a('people', '/people', 'People');
 }
 
 function renderWho() {
@@ -167,9 +176,15 @@ function renderWho() {
   pop.querySelector('[data-act="name"]').onclick = () => openName(true);
 }
 
+// The theme button cycles rain (default) -> light -> dark -> rain (Danny 12/18). Label + icon = what the next click gives.
+// The icon (data-look) follows the look we're heading to, set on click before the fade lands.
 function syncThemeLabel() {
   const b = $('#themebtn');
-  if (b) b.setAttribute('aria-label', document.documentElement.dataset.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+  if (!b) return;
+  const l = look || currentLook();
+  b.setAttribute('aria-label', 'Switch to ' + (l === 'rain' ? 'light mode' : l === 'light' ? 'dark mode' : 'the rain theme'));
+  b.title = 'Rain / light / dark';
+  b.setAttribute('data-look', l);
 }
 
 // ---------- sign-in dialog ----------
@@ -286,9 +301,134 @@ function hashDialogs() {
   if (location.hash === '#signin' && !state.me.user) openSignin();
 }
 
+// ---------- final polish (Sloane 12/18): intro cascade, fun theme (code rain), pill switch ----------
+const EASE = 'cubic-bezier(.2,.8,.2,1)'; // Sw1tcher's dropdown ease
+const root = document.documentElement;
+function rise(el, delay, y, dur) {
+  if (!el || !el.animate) return;
+  el.animate([{ opacity: 0, transform: `translateY(${y}px)` }, { opacity: 1, transform: 'none' }],
+    { duration: dur, delay, easing: EASE, fill: 'backwards' });
+}
+// Once per visit (theme.js adds .intro-pending; never with reduced motion). Call it right after
+// the page's first content render, in the same task, so nothing flashes. Returns true if it ran.
+export function intro() {
+  if (!root.classList.contains('intro-pending')) return false;
+  try { sessionStorage.setItem('djas-intro', '1'); } catch { }
+  $$('.top .wrap > *').forEach((el, i) => rise(el, i * 24, -6, 260));
+  const blocks = $$('main > *').filter(el => !el.matches('.layout'));
+  blocks.concat($$('main > .layout > aside')).forEach((el, i) => rise(el, 90 + i * 40, 10, 360));
+  $$('.listhead').forEach(el => rise(el, 150, 8, 320));
+  $$('.apps > li').slice(0, 10).forEach((el, i) => rise(el, 180 + i * 28, 14, 380));
+  root.classList.remove('intro-pending'); // fill:'backwards' holds the first frame, so no flash
+  return true;
+}
+
+// Code rain: canvas #rain behind main + footer. Pauses when the tab is hidden; one still frame for reduced motion.
+const Rain = (() => {
+  let c, x, cols = [], W = 0, H = 0, bg = '', body = '', head = '', fs = 16, step = 1, raf = 0, last = 0, on = false, FRAME = 55; // ~18 fps
+  const GLYPHS = 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789<>/=+*:;$#';
+  const css = n => getComputedStyle(root).getPropertyValue(n).trim();
+  const pick = () => GLYPHS[(Math.random() * GLYPHS.length) | 0];
+  function ensure() {
+    if (c) return;
+    c = document.createElement('canvas'); c.id = 'rain'; c.setAttribute('aria-hidden', 'true'); document.body.prepend(c);
+    x = c.getContext('2d', { alpha: false });
+    let t; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { if (on) { size(innerWidth === W); paintStill(); } }, 150); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else if (on) start(); });
+  }
+  // keep = same width (a phone URL bar showing/hiding): new canvas height, same columns, so the rain doesn't restart
+  function size(keep) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = innerWidth; H = innerHeight;
+    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const phone = W < 700;
+    fs = phone ? 14 : 16; step = phone ? 2 : 1; FRAME = phone ? 66 : 55; // phones: half the columns, ~15 fps
+    if (!keep || !cols.length) { cols = []; for (let i = 0; i < Math.ceil(W / fs); i++) cols.push(Math.floor(Math.random() * -H / fs)); }
+    bg = css('--paper'); body = css('--rain'); head = css('--rain-head');
+    x.globalAlpha = 1; x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  }
+  function tick() {
+    x.globalAlpha = 0.2; x.fillStyle = bg; x.fillRect(0, 0, W, H); // the fade makes the trails
+    x.font = `500 ${fs}px "Geist Mono", ui-monospace, monospace`;
+    for (let i = 0; i < cols.length; i += step) {
+      const y = cols[i];
+      if (y >= 0) {
+        x.globalAlpha = 0.3; x.fillStyle = body; x.fillText(pick(), i * fs, (y - 1) * fs);
+        x.globalAlpha = 0.45; x.fillStyle = head; x.fillText(pick(), i * fs, y * fs);
+      }
+      cols[i] = (y * fs > H && Math.random() > 0.975) ? Math.floor(Math.random() * -20) : y + 1;
+    }
+    x.globalAlpha = 1;
+  }
+  function loop(t) { raf = requestAnimationFrame(loop); if (t - last < FRAME) return; last = t; tick(); }
+  function start() { if (raf || reduced()) return; raf = requestAnimationFrame(loop); }
+  function stop() { cancelAnimationFrame(raf); raf = 0; }
+  function paintStill() { if (!reduced()) return; for (let k = 0; k < Math.ceil(H / fs) * 0.8; k++) tick(); }
+  return {
+    on() { ensure(); if (!x) return; on = true; size(); if (reduced()) paintStill(); else start(); },
+    off() { on = false; stop(); },
+  };
+})();
+
+const FONT_URL = 'https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&display=swap';
+function loadFont() { // only when fun turns on
+  if (document.getElementById('geistmono')) return;
+  const l = document.createElement('link'); l.id = 'geistmono'; l.rel = 'stylesheet'; l.href = FONT_URL; l.media = 'print';
+  l.onload = () => { l.media = 'all'; }; document.head.appendChild(l); // non-blocking: a slow Google never blanks the page
+}
+function setMetaColor(on) {
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (!m) return;
+  if (!m.dataset.normal) m.dataset.normal = m.content;
+  m.content = on ? '#1d2021' : m.dataset.normal;
+}
+function applyFun(on, save = true) {
+  if (on) { loadFont(); root.setAttribute('data-fun', 'on'); Rain.on(); }
+  else { root.removeAttribute('data-fun'); Rain.off(); }
+  if (save) { try { localStorage.setItem('fun', on ? 'on' : 'off'); } catch { } }
+  setMetaColor(on);
+  const b = $('#funbtn');
+  if (b) { b.setAttribute('aria-pressed', String(on)); b.title = on ? 'Back to the normal look' : 'Rain theme: code rain'; }
+  syncThemeLabel();
+}
+// Switching looks = a soft 0.45 s crossfade (Danny 12/18: NO wipe, NO glitch). View Transitions where the
+// browser has them; otherwise, or with reduced motion, an instant swap.
+function fade(change) {
+  if (reduced() || !document.startViewTransition) { change(); return; }
+  document.startViewTransition(change);
+}
+// Three looks: 'rain' (default), 'light', 'dark'. We track the look we're heading to, so fast clicks
+// during a fade still land on the right one.
+const currentLook = () => root.getAttribute('data-fun') === 'on' ? 'rain' : (root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
+let look = null, lastPlain = null;
+function setLook(next) {
+  if (look === null) look = currentLook();
+  if (next === look) return;
+  if (look !== 'rain') lastPlain = look;
+  look = next;
+  if (next === 'rain') loadFont();
+  syncThemeLabel();
+  fade(() => {
+    if (next === 'rain') applyFun(true);
+    else { try { localStorage.setItem('theme', next); } catch { } root.setAttribute('data-theme', next); applyFun(false); }
+  });
+}
+// The pill: rain on/off (off = back to the last plain look)
+function toggleFun(force) {
+  if (look === null) look = currentLook();
+  const on = typeof force === 'boolean' ? force : look !== 'rain';
+  setLook(on ? 'rain' : (lastPlain || (root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light')));
+}
+function wireFun() {
+  $('#funbtn')?.addEventListener('click', () => toggleFun());
+  if (root.getAttribute('data-fun') === 'on') applyFun(true, false); // remembered (theme.js set the flag before paint)
+}
+
 const FOOT = `<div class="wrap">
   <span>A public wiki of DJ apps. We don't host or check apps. They live on the builder's own site or GitHub.</span>
-  <span><a href="/popular">Most clicked</a> · <a href="/about">About</a> · <a href="/about#rules">Rules</a> · <a href="/about#problem">Report a problem</a></span>
+  <span><a href="/leaderboard">Leaderboard</a> · <a href="/people">People</a> · <a href="/about">About</a> · <a href="/about#rules">Rules</a> · <a href="/about#problem">Report a problem</a></span>
+  <button class="pillswitch" type="button" id="funbtn" aria-pressed="false" aria-label="Rain theme: code rain" title="Rain theme: code rain"><i class="pill blue" aria-hidden="true"></i><span class="or" aria-hidden="true">or</span><i class="pill red" aria-hidden="true"></i></button>
 </div>`;
 
 export async function boot(opts = {}) {
@@ -298,10 +438,11 @@ export async function boot(opts = {}) {
   const foot = $('footer.foot');
   if (foot && !foot.innerHTML.trim()) foot.innerHTML = FOOT;
   syncThemeLabel();
+  wireFun();
+  // theme button cycles rain -> light -> dark -> rain
   $('#themebtn')?.addEventListener('click', () => {
-    const root = document.documentElement;
-    if (!reduced()) { root.classList.add('theme-anim'); setTimeout(() => root.classList.remove('theme-anim'), 320); }
-    window.__theme.toggle(); syncThemeLabel();
+    if (look === null) look = currentLook();
+    setLook(look === 'rain' ? 'light' : look === 'light' ? 'dark' : 'rain');
   });
   const qs = new URLSearchParams(location.search);
   const ts = $('#topsearch');

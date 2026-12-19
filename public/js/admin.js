@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger } from './common.js?v=20261218px';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261218fin';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -141,7 +141,7 @@ const CONFIRM = {
 (async () => {
   const m = await boot();
   me = m.user;
-  const out = () => { $('#pane').innerHTML = '<p class="empty">Moderators only.</p>'; $('#count').textContent = ''; };
+  const out = () => { $('#pane').innerHTML = '<p class="empty">Moderators only.</p>'; $('#count').textContent = ''; intro(); };
   if (!me || !me.mod) return out();
   $('#whoami').textContent = `Reports, pages, people and the moderator log. You're ${me.admin ? 'the admin' : 'a moderator'}. Every action here is logged.`;
   await refreshCounts();
@@ -166,5 +166,5 @@ const CONFIRM = {
   let tm;
   $('#asearch').addEventListener('submit', e => e.preventDefault());
   $('#asearch input').addEventListener('input', e => { clearTimeout(tm); tm = setTimeout(() => { q = e.target.value.trim(); show(); }, 250); });
-  show();
+  show().finally(intro);
 })();

@@ -1,5 +1,5 @@
 // Page history: every change to one app page, a diff for each, and one-click restore.
-import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser } from './common.js?v=20261218px';
+import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser, intro } from './common.js?v=20261218fin';
 
 const slug = (location.pathname.match(/^\/app\/([a-z0-9-]{1,60})\/history/) || [])[1];
 const LABEL = {
@@ -120,7 +120,7 @@ function render() {
     <p class="lede">Every change to the ${esc(app.name)} page, newest first. Anyone signed in can put back an earlier version. Every version is kept.</p>
     ${app.claimed ? '<p class="notice">The builder claimed this page. Restoring a version leaves the Built by box and the download link as the builder set them.</p>' : ''}
     <ol class="revs" id="revs">${revs.map((r, i) => `
-      <li class="rev" data-id="${r.id}">
+      <li class="rev" id="rev-${r.id}" data-id="${r.id}">
         <div class="rtop">
           <div class="rwho"><b>${esc(r.who)}</b>${r.builder ? '<span class="builder">Builder</span>' : ''}
             <time datetime="${new Date(r.created_at * 1000).toISOString()}" title="${esc(new Date(r.created_at * 1000).toLocaleString())}">${ago(r.created_at)}</time>
@@ -178,8 +178,13 @@ async function load() {
 
 (async () => {
   const ready = boot();
-  if (!slug) { $('#main').innerHTML = '<p class="empty">No page here.</p>'; return; }
+  if (!slug) { $('#main').innerHTML = '<p class="empty">No page here.</p>'; intro(); return; }
   try { await load(); } catch (x) { $('#main').innerHTML = `<p class="empty">${esc(x.status === 404 ? 'That page isn\'t here.' : x.message)}</p>`; }
+  intro();
   await ready;
   wire();
+  // "see change" links from a person page land on #rev-<id>: mark it, open its diff, bring it into view
+  const m = location.hash.match(/^#rev-(\d+)$/);
+  const li = m && document.getElementById('rev-' + m[1]);
+  if (li) { li.classList.add('hl'); li.querySelector('[data-diff]')?.click(); li.scrollIntoView({ block: 'center' }); }
 })();

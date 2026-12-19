@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats } from './common.js?v=20261218px';
+import { $, $$, api, boot, esc, safeUrl, host, plural, stagger, bump, toast, requireUser, UP, state, betaBadge, ghStats, intro } from './common.js?v=20261218fin';
 
 const PAGE = 20;
 const TAG_MAX = 24;   // sidebar tag list cap
@@ -160,7 +160,8 @@ function wire() {
   await mePromise;
   $('#hidebeta').hidden = !apps.some(a => a.status === 'beta') && !f.noBeta;   // no betas listed: no toggle
   wire();
-  update();
+  update(false);
+  if (!intro()) stagger($$('.app', $('#apps')));
   document.addEventListener('named', () => { });
   void state;
 })();

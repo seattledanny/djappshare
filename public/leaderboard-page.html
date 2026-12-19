@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/js/theme.js?v=20261218fin"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/style.css?v=20261218fin">
+<title>Leaderboard — DJ AppShare</title>
+<meta name="description" content="The DJ apps people like most on DJ AppShare, and the people who build them and keep the wiki going.">
+<script type="module" src="/js/leaderboard.js?v=20261218fin"></script>
+</head>
+<body>
+<header class="top"></header>
+<main class="wrap">
+  <section class="lbhead">
+    <h1>Leaderboard</h1>
+    <p>The apps DJs like most, and a thank-you to the people who build them and keep this wiki going.</p>
+  </section>
+  <div class="controls"><span id="per"></span><span class="hint" id="hint" aria-live="polite"></span></div>
+  <div class="grid3">
+    <section class="panel" aria-labelledby="h-apps">
+      <div class="phead"><h2 id="h-apps">Top apps</h2><span id="mode"></span></div>
+      <p class="how" id="how-apps"></p>
+      <ol class="ranks" id="list-apps"></ol>
+      <div class="seeall"><a id="all-apps" href="/leaderboard/apps">See all apps →</a></div>
+    </section>
+    <section class="panel" aria-labelledby="h-builders">
+      <h2 id="h-builders">Top builders</h2>
+      <p class="how" id="how-builders"></p>
+      <ol class="ranks" id="list-builders"></ol>
+      <div class="seeall"><a id="all-builders" href="/leaderboard/builders">See all builders →</a></div>
+    </section>
+    <section class="panel" aria-labelledby="h-contributors">
+      <h2 id="h-contributors">Top contributors</h2>
+      <p class="how" id="how-contributors"></p>
+      <ol class="ranks" id="list-contributors"></ol>
+      <div class="seeall"><a id="all-contributors" href="/leaderboard/contributors">See all contributors →</a></div>
+    </section>
+  </div>
+</main>
+<footer class="foot"></footer>
+</body>
+</html>

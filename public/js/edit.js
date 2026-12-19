@@ -1,5 +1,5 @@
 // Wiki editor: one dialog, a form per page section. Saves only that section's fields.
-import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue, state, plural } from './common.js?v=20261218px';
+import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue, state, plural } from './common.js?v=20261218fin';
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
@@ -48,12 +48,13 @@ const SECTIONS = {
   }),
 
   links: a => ({
-    title: 'Edit links + status', example: 'Updated the download link, it\'s out of beta…',
+    // Released / Beta: only the builder or a moderator (the server checks too); everyone else doesn't see the picker
+    title: (a.locked || []).includes('status') ? 'Edit links' : 'Edit links + status', example: 'Updated the download link, it\'s out of beta…',
     html: `
-      ${statusPick(a.status, 'e-status')}
+      ${(a.locked || []).includes('status') ? '' : statusPick(a.status, 'e-status')}
       <div class="field"><label for="e-site">Website</label><input id="e-site" type="url" inputmode="url" placeholder="https://" value="${esc(a.website_url || '')}">
         <span class="hint">${a.source === 'github' ? 'Optional. The download button comes from the GitHub repo.' : 'This is where the Visit site button goes.'}</span></div>`,
-    collect: () => ({ website_url: val('e-site'), status: radioValue($('#e-status')) || 'released' }),
+    collect: () => ({ website_url: val('e-site'), ...($('#e-status') ? { status: radioValue($('#e-status')) || 'released' } : {}) }),
   }),
 
   builder: a => ({
