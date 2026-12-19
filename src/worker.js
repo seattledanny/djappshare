@@ -863,9 +863,12 @@ const PROFILE_HEADING = 60, PROFILE_BIO = 280, PHOTO_MAX_BYTES = 300 * 1024;
 const photoOf = r => r && typeof r.photo === 'string' && /^\/img\/[a-z0-9-]{1,64}\.jpg$/.test(r.photo) ? r.photo : null;
 // Auto photos (Danny 12/19), in this order: their own upload > Google photo > GitHub avatar > Gravatar > initials (null).
 // A moderator's photo lock (users.photo_locked) also hides the auto photos: initials only until a moderator allows photos.
+// The user can turn their auto photos off themselves (users.no_auto_photo, migrate-013, Danny 12/19): initials instead,
+// everywhere a photo shows (boards, People, person page, Built by, share tags). Their own upload still shows.
+const autoOff = r => !!(r && (r.photo_locked || r.no_auto_photo));
 const gravatarOf = r => r && typeof r.gravatar === 'string' && /^\/img\/gv[a-f0-9]{24}\.(jpg|png|gif|webp)$/.test(r.gravatar) ? r.gravatar : null;
 function autoPic(r) {
-  if (!r || r.photo_locked) return null;
+  if (!r || autoOff(r)) return null;
   const g = googlePicUrl(r.google_pic);
   if (g) return { url: g, from: 'Google' };
   const gh = avatarOf(r.avatar_url);
@@ -875,7 +878,7 @@ function autoPic(r) {
 }
 const picOf = r => photoOf(r) || (autoPic(r) || {}).url || null;
 // every query that feeds picOf / nameOf / personUrl selects these (u = the users table)
-const WHO_COLS = 'u.id, u.name, u.username, u.github_login, u.avatar_url, u.photo, u.photo_locked, u.google_pic, u.gravatar';
+const WHO_COLS = 'u.id, u.name, u.username, u.github_login, u.avatar_url, u.photo, u.photo_locked, u.no_auto_photo, u.google_pic, u.gravatar';
 // one line, no control characters, spaces collapsed
 const oneLine = (v, max) => clean(String(v ?? '').replace(/\s+/g, ' '), max);
 // plain text: keep single line breaks, at most one blank line in a row
@@ -909,7 +912,7 @@ function profileOf(r) {
   if (r.site_url) o.site = r.site_url;
   return o;
 }
-const myProfile = u => ({ photo: photoOf(u), auto_photo: autoPic(u), heading: u.heading || '', bio: u.bio || '', social_url: u.social_url || '', site_url: u.site_url || '' });
+const myProfile = u => ({ photo: photoOf(u), auto_photo: autoPic(u), auto_off: !!u.no_auto_photo, auto_from: (autoPic({ ...u, no_auto_photo: 0 }) || {}).from || null, heading: u.heading || '', bio: u.bio || '', social_url: u.social_url || '', site_url: u.site_url || '' });
 
 async function saveProfile(req, env, user) {
   needUser(user);
@@ -1014,6 +1017,18 @@ async function removePhoto(env, user) {
   await dropPhoto(env, photoOf(user), user.id);
   await dropPersonCache(env, user.id);
   return json({ ok: true, photo: null });
+}
+// the user's own switch for auto photos (Google / GitHub / Gravatar): off = initials unless they upload one
+async function setAutoPhoto(req, env, user) {
+  needUser(user);
+  const b = await body(req);
+  if (typeof b.on !== 'boolean') fail(400, 'Send on: true or false.');
+  await rateLimit(env, 'photorm:' + user.id, 20, DAY, 'That\'s a lot of photo changes for today.');
+  const off = b.on ? 0 : 1;
+  await env.DB.prepare('UPDATE users SET no_auto_photo = ?, profile_at = ? WHERE id = ?').bind(off, now(), user.id).run();
+  await dropPersonCache(env, user.id);
+  const u = { ...user, no_auto_photo: off };
+  return json({ ok: true, auto_photo: autoPic(u), auto_off: !!off, auto_from: (autoPic({ ...u, no_auto_photo: 0 }) || {}).from || null });
 }
 async function dropPhoto(env, path, uid) {
   if (!path) return;
@@ -1167,6 +1182,7 @@ async function appDetail(env, user, slug) {
   if (a.claimed_by) {
     const cu = await env.DB.prepare(`SELECT ${WHO_COLS}, u.heading, u.bio, u.social_url, u.site_url, u.banned_at, u.role, u.hide_people FROM users u WHERE u.id = ?`).bind(a.claimed_by).first();
     if (cu && !cu.banned_at && cu.role !== 'seed' && !cu.hide_people) builder_profile = { id: cu.id, username: cu.username || null, name: nameOf(cu), photo: picOf(cu), ...profileOf(cu) };
+    if (cu && autoOff(cu)) a.builder_avatar = null;   // their photo switch also covers the GitHub picture on the page
   }
   return appJson(a, {
     builder_profile,
@@ -1905,7 +1921,7 @@ async function adminUsers(env, user, url) {
   const q = clean(url.searchParams.get('q'), 60);
   const emailSearch = user.admin ? `OR u.email LIKE ?2 ESCAPE '\\'` : '';
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.username, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
-      u.photo, u.photo_locked, u.avatar_url, u.google_pic, u.gravatar, u.heading, u.bio, u.social_url, u.site_url,
+      u.photo, u.photo_locked, u.no_auto_photo, u.avatar_url, u.google_pic, u.gravatar, u.heading, u.bio, u.social_url, u.site_url,
       (SELECT COUNT(*) FROM uploads up WHERE up.user_id = u.id AND up.key GLOB 'cleared/*') AS kept,
       (SELECT COUNT(*) FROM revisions r WHERE r.user_id = u.id) AS edits,
       (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id) AS comments,
@@ -1919,7 +1935,7 @@ const userRow = (r, env, viewer) => ({
   id: r.id, name: r.name || r.username || r.github_login || 'no name yet', username: r.username || null, github_login: r.github_login || null,
   email: viewer.admin ? (r.email || null) : null, role: roleOf(r, env), banned: !!r.banned_at, banned_at: r.banned_at, banned_reason: r.banned_reason || '',
   created_at: r.created_at, edits: r.edits, comments: r.comments, started: r.started, reported: r.reported, me: r.id === viewer.id,
-  photo: photoOf(r), auto_photo: autoPic({ ...r, photo_locked: 0 }), photo_locked: !!r.photo_locked, photo_kept: !!r.kept, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
+  photo: photoOf(r), auto_photo: autoPic({ ...r, photo_locked: 0, no_auto_photo: 0 }), auto_off: !!r.no_auto_photo, photo_locked: !!r.photo_locked, photo_kept: !!r.kept, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
 });
 
 async function adminMods(env, user) {
@@ -2258,7 +2274,7 @@ async function scoreBuilders(env, period) {
      WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed'`).bind(s.t, s.day).all();
   const m = new Map();
   for (const r of results) {
-    const b = m.get(r.id) || { id: r.id, username: r.username || null, name: nameOf(r), avatar: picOf(r) || (r.photo_locked ? null : avatarOf(r.builder_avatar)), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
+    const b = m.get(r.id) || { id: r.id, username: r.username || null, name: nameOf(r), avatar: picOf(r) || (autoOff(r) ? null : avatarOf(r.builder_avatar)), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
     b.apps.push({ name: r.app, n: r.votes + r.clicks }); b.votes += r.votes; b.clicks += r.clicks;
     m.set(r.id, b);
   }
@@ -2324,7 +2340,7 @@ async function leaderboardFull(req, env, url, board) {
 // People: everyone with a public action (shared an app, a counted edit, a walkthrough, or a claimed app). A–Z, no ranks.
 async function claimedApps(env) {
   const { results } = await env.DB.prepare(
-    `SELECT a.claimed_by AS uid, a.name, CASE WHEN IFNULL(u.photo_locked, 0) = 0 THEN a.builder_avatar END AS builder_avatar FROM apps a JOIN users u ON u.id = a.claimed_by
+    `SELECT a.claimed_by AS uid, a.name, CASE WHEN IFNULL(u.photo_locked, 0) = 0 AND IFNULL(u.no_auto_photo, 0) = 0 THEN a.builder_avatar END AS builder_avatar FROM apps a JOIN users u ON u.id = a.claimed_by
      WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND IFNULL(u.hide_people, 0) = 0 ORDER BY a.votes DESC, a.name ASC`).all();
   const m = new Map();
   for (const r of results) { const x = m.get(r.uid) || { apps: [], avatar: avatarOf(r.builder_avatar) }; x.apps.push(r.name); m.set(r.uid, x); }
@@ -2378,7 +2394,7 @@ async function personData(env, id) {
     source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null });
   const builtSlugs = new Set(builtRows.map(a => a.slug));
   return {
-    id: u.id, username: u.username || null, name: nameOf(u), real_name: u.name || null, avatar: picOf(u) || (first && !u.photo_locked && avatarOf(first.builder_avatar)) || null, github_login: u.github_login || null,
+    id: u.id, username: u.username || null, name: nameOf(u), real_name: u.name || null, avatar: picOf(u) || (first && !autoOff(u) && avatarOf(first.builder_avatar)) || null, github_login: u.github_login || null,
     line: prof.heading || (first ? first.builder_line || null : null), bio: prof.bio || null, links, since: u.created_at,
     counts: { built: builtRows.length, added: all.added, edits: all.edits, walks: all.walks },
     built: builtRows.map(a => ({ ...card(a), out: outLink(a) })),
@@ -2615,6 +2631,7 @@ async function route(req, env, ctx) {
   if (p === '/api/me/profile' && m === 'POST') return saveProfile(req, env, user);
   if (p === '/api/me/photo' && m === 'POST') return savePhoto(req, env, user);
   if (p === '/api/me/photo/remove' && m === 'POST') return removePhoto(env, user);
+  if (p === '/api/me/auto-photo' && m === 'POST') return setAutoPhoto(req, env, user);
   if (p === '/api/auth/email' && m === 'POST') return emailSignIn(req, env);
   if (p === '/api/auth/verify' && m === 'POST') return verifyPost(req, env, ctx);
   if (p === '/api/auth/github' && m === 'GET') return githubStart(req, env);

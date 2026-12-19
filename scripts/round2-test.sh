@@ -113,7 +113,7 @@ echo "$JS" | grep -q 'namebox' && bad "old name box" "still in common.js" || ok 
 echo "$JS" | grep -q 'id="pfuser"' && echo "$JS" | grep -q 'id="pfname"' && ok "the profile box has username + real name" || bad "profile box" "fields missing"
 echo "$JS" | grep -q 'data-act="name"' && bad "menu" "Change name still in the menu" || ok "no 'Change name' in the account menu"
 
-echo "Step 5 of 9: auto photos (upload > Google > GitHub > Gravatar > initials)"
+echo "Step 5 of 9: auto photos (upload > Google > GitHub > Gravatar > initials) + the Remove photo switch"
 pic() { py /api/people/$1 "d['person']['avatar']"; }
 r=$(pic $NEW); [ "$r" = "None" ] && ok "nothing set: no photo (initials)" || bad "none" "$r"
 sqlx "UPDATE users SET avatar_url = 'https://avatars.githubusercontent.com/u/42?v=4' WHERE id = $NEW"
@@ -128,6 +128,29 @@ r=$(pic $NEW); [ -n "$UP" ] && [ "$r" = "$UP" ] && ok "an upload beats everythin
 r=$(me rtnew "(u['profile']['photo'] is not None, u['profile']['auto_photo']['from'])"); [ "$r" = "(True, 'Google')" ] && ok "/api/me tells the box which auto photo is behind the upload ($r)" || bad "me auto" "$r"
 as rtnew POST /api/me/photo/remove '{}' >/dev/null
 r=$(pic $NEW); [ "$r" = "https://lh3.googleusercontent.com/a/abc=s256-c" ] && ok "upload removed: back to Google" || bad "after remove" "$r"
+# the user's own switch (Danny 12/19): Remove photo turns the auto photo off (initials), Use my <site> photo again undoes it
+r=$(as rtnew POST /api/me/auto-photo '{"on":"no"}'); echo "$r" | grep -q 'on: true or false' && ok "auto-photo switch wants true/false" || bad "auto bad body" "$r"
+r=$(as rtnew POST /api/me/auto-photo '{"on":false}'); [ "$(jv "$r" "(d['auto_off'], d['auto_photo'], d['auto_from'])")" = "(True, None, 'Google')" ] && ok "Remove photo: auto photo off, box still knows it's Google" || bad "auto off" "$r"
+[ "$(sqlv "SELECT no_auto_photo AS v FROM users WHERE id = $NEW")" = 1 ] && ok "saved in users.no_auto_photo" || bad "auto off column" "$(sqlv "SELECT no_auto_photo AS v FROM users WHERE id = $NEW")"
+r=$(pic $NEW); [ "$r" = "None" ] && ok "auto photo off: initials on the person page" || bad "auto off pic" "$r"
+r=$(me rtnew "(u['profile']['auto_photo'], u['profile']['auto_off'], u['profile']['auto_from'])"); [ "$r" = "(None, True, 'Google')" ] && ok "/api/me: off, with the site for the undo button ($r)" || bad "me auto off" "$r"
+r=$(get /people/nova); echo "$r" | grep -q 'googleusercontent' && bad "auto off leak" "Google photo still on the person page or share tags" || ok "share tags + page: no Google photo"
+r=$(py /api/people "[p.get('avatar') for p in d['people'] if p['id']==$NEW]"); [ "$r" = "[None]" ] || [ "$r" = "[]" ] && ok "People list: no photo ($r)" || bad "people auto off" "$r"
+# a claimed app's GitHub builder picture stays off too (Built by box, People, person page)
+OLDC=$(sqlv "SELECT IFNULL(claimed_by,'NULL') AS v FROM apps WHERE slug = '$S'"); OLDB=$(sqlv "SELECT IFNULL(builder_avatar,'') AS v FROM apps WHERE slug = '$S'")
+sqlx "UPDATE apps SET claimed_by = $NEW, builder_avatar = 'https://avatars.githubusercontent.com/u/77?v=4' WHERE slug = '$S'"
+r=$(py /api/apps/$S "(d['app']['builder']['avatar'], d['app']['builder_profile']['photo'])"); [ "$r" = "(None, None)" ] && ok "Built by: no GitHub picture when they turned photos off" || bad "built by auto off" "$r"
+r=$(pic $NEW); [ "$r" = "None" ] && ok "person page doesn't fall back to the app's GitHub picture" || bad "builder fallback" "$r"
+r=$(py /api/people "[p.get('avatar') for p in d['people'] if p['id']==$NEW]"); [ "$r" = "[None]" ] && ok "People list doesn't fall back to it either" || bad "people builder fallback" "$r"
+# uploading still works while off; removing the upload goes back to initials
+r=$(curl -s -b "$(jar rtnew)" -H "$O" -X POST "$B/api/me/photo" -F "file=@$FX/photo-exif.jpg;type=image/jpeg"); UP=$(jv "$r" "d['photo']")
+r=$(pic $NEW); [ -n "$UP" ] && [ "$r" = "$UP" ] && ok "upload still shows with auto photos off" || bad "upload while off" "$r vs $UP"
+as rtnew POST /api/me/photo/remove '{}' >/dev/null
+r=$(pic $NEW); [ "$r" = "None" ] && ok "upload removed while off: initials" || bad "remove while off" "$r"
+r=$(as rtnew POST /api/me/auto-photo '{"on":true}'); [ "$(jv "$r" "(d['auto_off'], d['auto_photo']['from'])")" = "(False, 'Google')" ] && ok "Use my Google photo again" || bad "auto on" "$r"
+r=$(pic $NEW); [ "$r" = "https://lh3.googleusercontent.com/a/abc=s256-c" ] && ok "Google photo back everywhere" || bad "auto on pic" "$r"
+r=$(py /api/apps/$S "d['app']['builder']['avatar']"); [ "$r" = "https://avatars.githubusercontent.com/u/77?v=4" ] && ok "Built by GitHub picture back too" || bad "built by on" "$r"
+sqlx "UPDATE apps SET claimed_by = $OLDC, builder_avatar = $([ -n "$OLDB" ] && echo "'$OLDB'" || echo NULL) WHERE slug = '$S'"
 # Gravatar: copied in at sign-in (after the reply), only with d=404 and r=g, then not asked again for 30 days
 gravon rtgrav@example.com
 signin rtgrav 'Grav Tester'; GV=$(uid rtgrav)

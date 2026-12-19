@@ -13,7 +13,7 @@ W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
 SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 134;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)

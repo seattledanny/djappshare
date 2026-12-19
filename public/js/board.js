@@ -1,6 +1,6 @@
 // Full list for one board (/leaderboard/apps|builders|contributors): top 25 + "Show 25 more". State in the URL.
-import { $, api, boot, esc, intro, toast } from './common.js?v=20261219r2';
-import { readState, stateQuery, periodSeg, modeSeg, wireSegs, markSegs, rowFor, HOW, emptyLine } from './lbrows.js?v=20261219r2';
+import { $, api, boot, esc, intro, toast } from './common.js?v=20261219r2b';
+import { readState, stateQuery, periodSeg, modeSeg, wireSegs, markSegs, rowFor, HOW, emptyLine } from './lbrows.js?v=20261219r2b';
 
 const board = (location.pathname.match(/^\/leaderboard\/(apps|builders|contributors)/) || [])[1] || 'apps';
 const TITLE = { apps: 'Top apps', builders: 'Top builders', contributors: 'Top contributors' };

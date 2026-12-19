@@ -303,6 +303,7 @@ const PROFILE_BOX = `<div class="scrim" id="profbox" hidden>
       <div class="pfbtns">
         <button class="btn" type="button" id="pfpick">Choose a photo</button>
         <button class="linkbtn" type="button" id="pfclear">Remove photo</button>
+        <button class="linkbtn" type="button" id="pfauto" hidden>Use my photo again</button>
         <input type="file" id="pffile" accept="image/jpeg,image/png,image/webp" hidden>
         <span class="hint" id="pfhint">Cropped to a square. Camera and location data removed.</span>
       </div>
@@ -321,16 +322,23 @@ const PROFILE_BOX = `<div class="scrim" id="profbox" hidden>
     <div class="row pfrow"><button class="btn" type="button" id="pfcancel">Cancel</button><button class="btn primary" type="submit" id="pfsave">Save</button></div>
   </form>
 </div>`;
-let pf = null;   // pf.photo: undefined = unchanged, Blob = new photo, null = take it off
+let pf = null;   // pf.photo: undefined = unchanged, Blob = new photo, null = take it off. pf.autoOff: true/false = the auto photo switch (saved with Save)
 const PHOTO_HINT = 'Cropped to a square. Camera and location data removed.';
-// src = their own photo (or the new one); without one, the auto photo shows (not removable here: it comes from that site)
+// src = their own photo (or the new one); without one, their auto photo (Google / GitHub / Gravatar) shows unless they
+// turned it off with Remove photo (Danny 12/19): then initials, and "Use my <site> photo again" undoes it.
 function pfPreview(src) {
-  const el = $('#pfprev'), u = state.me.user, auto = src ? null : (u.profile || {}).auto_photo;
+  const el = $('#pfprev'), u = state.me.user, p = u.profile || {};
+  const from = u.photo_locked ? null : p.auto_from || (p.auto_photo && p.auto_photo.from) || null;
+  const autoUrl = from && !pf.autoOff ? (p.auto_photo && p.auto_photo.url) || null : null;   // (no url yet when turning it back on: shows after Save)
+  const auto = src || !from || pf.autoOff ? null : { from, url: autoUrl };
   const show = src || (auto && auto.url);
   el.innerHTML = show ? `<img src="${esc(show)}" alt="" referrerpolicy="no-referrer">` : esc((u.name || '?').replace(/^dj\s+/i, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?');
   el.classList.toggle('pic', !!show);
-  $('#pfclear').hidden = !src;
-  if (!u.photo_locked) $('#pfhint').textContent = src ? PHOTO_HINT : auto ? `Your ${auto.from} photo shows for now. Choose one to use your own.` : PHOTO_HINT;
+  $('#pfclear').hidden = !src && !auto;
+  $('#pfauto').hidden = !!src || !from || !pf.autoOff;
+  if (from) $('#pfauto').textContent = `Use my ${from} photo again`;
+  if (!u.photo_locked) $('#pfhint').textContent = src ? PHOTO_HINT : auto ? (auto.url ? `Your ${from} photo shows. Choose one to use your own, or remove it for initials.` : `Your ${from} photo comes back when you press Save.`)
+    : from ? 'Your initials show. Choose a photo to use your own.' : PHOTO_HINT;
 }
 // show a save error under the field it's about (red border, read out by screen readers)
 const pfFieldFor = m => /real name|name is taken/i.test(m) ? 'pfname' : /username|dashes or underscores|one letter|start and end/i.test(m) ? 'pfuser'
@@ -372,7 +380,7 @@ export function openProfile({ first = false } = {}) {
   if (!$('#profbox')) { document.body.insertAdjacentHTML('beforeend', PROFILE_BOX); wireProfile(); }
   const u = state.me.user, p = u.profile || {};
   first = first || !u.username;
-  pf = { photo: undefined, first };
+  pf = { photo: undefined, first, autoOff: !!p.auto_off };
   $('#pft').textContent = first ? 'Pick a username' : 'Edit profile';
   $('#pfintro').textContent = first ? 'It shows next to what you share and say, never your email. The rest is optional, now or later.'
     : 'Shows on your page in People and in the Built by box of apps you claimed.';
@@ -391,7 +399,9 @@ function wireProfile() {
   wireDialog(box);
   $('#pfcancel').onclick = () => closeDialog(box);
   $('#pfpick').onclick = () => $('#pffile').click();
-  $('#pfclear').onclick = () => { pf.photo = null; pfPreview(null); $('#pfpick').focus(); };
+  // their own photo goes first; with none, Remove photo turns the auto photo off (initials)
+  $('#pfclear').onclick = () => { if (pf.photo === undefined && !(state.me.user.profile || {}).photo || pf.photo === null) pf.autoOff = true; pf.photo = null; pfPreview(null); $('#pfpick').focus(); };
+  $('#pfauto').onclick = () => { pf.autoOff = false; pfPreview(null); $('#pfpick').focus(); };
   $('#pffile').onchange = async e => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
@@ -415,6 +425,7 @@ function wireProfile() {
       else if (pf.photo === null && p.photo) { await api('/api/me/photo/remove', { method: 'POST', body: {} }); p.photo = null; }
       pf.photo = undefined;
       u.profile = { ...(u.profile || {}), photo: p.photo || null };   // the photo step is done even if the text save below fails
+      if (pf.autoOff !== !!u.profile.auto_off) { const a = await api('/api/me/auto-photo', { method: 'POST', body: { on: !pf.autoOff } }); u.profile = { ...u.profile, auto_photo: a.auto_photo, auto_off: a.auto_off, auto_from: a.auto_from }; }
       const r = await api('/api/me/profile', { method: 'POST', body: { username: want, real_name: $('#pfname').value, heading: $('#pfhead').value, bio: $('#pfbio').value, social_url: $('#pfsocial').value, site_url: $('#pfsite').value } });
       u.profile = { ...r.profile, photo: p.photo || null };
       u.name = r.name; u.username = r.username; u.real_name = r.real_name; u.needs_name = false;

@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219r2';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219r2b';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -119,7 +119,7 @@ function profileLine(u) {
   const ap = !u.photo && u.auto_photo ? u.auto_photo : null, src = u.photo || (ap && ap.url);
   if (!src && !bits.length && !u.username) return '';
   const pic = src ? `<img class="aphoto" src="${esc(src)}" alt="" width="28" height="28" loading="lazy" referrerpolicy="no-referrer"> ` : '';
-  const from = ap ? ` (${esc(ap.from)} photo${u.photo_locked ? ', hidden by the lock' : ''})` : '';
+  const from = ap ? ` (${esc(ap.from)} photo${u.photo_locked ? ', hidden by the lock' : u.auto_off ? ', turned off by them' : ''})` : '';
   return `${pic}${u.username ? `@${esc(u.username)} · ` : ''}Profile: ${bits.join(' · ') || (src ? '(photo only)' : '(empty)')}${from}`;
 }
 function userActs(u) {
@@ -127,7 +127,7 @@ function userActs(u) {
   let h = '';
   if (u.role === 'user' || me.admin) h += u.banned ? btn('Unban', { u: u.id, ua: 'unban', name: u.name }) : btn('Ban', { u: u.id, ua: 'ban', name: u.name }, 'warnbtn');
   if (u.role === 'user' || me.admin) {
-    if (u.photo || (u.auto_photo && !u.photo_locked)) h += btn('Clear photo', { u: u.id, ua: 'clear_photo', name: u.name });
+    if (u.photo || (u.auto_photo && !u.photo_locked && !u.auto_off)) h += btn('Clear photo', { u: u.id, ua: 'clear_photo', name: u.name });
     if (u.photo || u.photo_kept) h += btn('Delete now', { u: u.id, ua: 'delete_photo', name: u.name }, 'warnbtn');
     if (u.photo_locked) h += btn('Allow a new photo', { u: u.id, ua: 'allow_photo', name: u.name });
     const p = u.profile || {};

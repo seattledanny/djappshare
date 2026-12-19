@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   site_url TEXT,                      -- profile: website, https only
   profile_at INTEGER,
   photo_locked INTEGER NOT NULL DEFAULT 0, -- 1 = a moderator cleared their photo: no new uploads until a moderator allows it (migrate-011)
+  no_auto_photo INTEGER NOT NULL DEFAULT 0, -- 1 = the user turned off their Google/GitHub/Gravatar photo: initials unless they upload one (migrate-013)
   hide_people INTEGER NOT NULL DEFAULT 0, -- 1 = 'Hide me from People': not listed, no person page, 'someone' on the boards (migrate-009)
   role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user' | 'seed' (the DJ AppShare account that started imported pages; can't sign in)
   banned_at INTEGER,
