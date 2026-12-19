@@ -10,6 +10,8 @@ jar() { echo "/tmp/djas-shr-$1.jar"; }
 sqlq() { curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"; }
 sqlx() { local r; r=$(sqlq "$1"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 sqlv() { sqlq "$1" | python3 -c "import json,sys;r=json.load(sys.stdin)['results'][0];print(r[0]['v'] if r else '')"; }
+# person pages live at /people/<username> since 12/19 (/people/<id> 301s there)
+purl() { sqlv "SELECT '/people/' || COALESCE(username, id) AS v FROM users WHERE id = $1"; }
 tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }
 signin() { local J; J=$(jar $1); : > $J
   local L; L=$(curl -s -c $J -H "$O" -H 'content-type: application/json' -H "cf-connecting-ip: $(tip $1)" -X POST "$B/api/auth/email" -d "{\"email\":\"$1@example.com\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('dev',''))")
@@ -70,18 +72,18 @@ signin shann 'Ann Share'; signin shbob 'Bob Share'
 ANN=$(uid shann); BOB=$(uid shbob)
 r=$(up shann "$FX/photo-exif.jpg"); PH=$(python3 -c "import json,sys;print(json.loads(sys.argv[1]).get('photo',''))" "$r" 2>/dev/null)
 [ -n "$PH" ] && ok "Ann uploaded a photo" || bad "upload" "$r"
-page "person with a photo: photo as og:image" "/people/$ANN" "${COMMON[@]}" "og:image=$B$PH" 'og:image#=1' "twitter:image=$B$PH" 'twitter:card=summary' 'og:type=profile' \
-  "canonical=$B/people/$ANN" "og:url=$B/people/$ANN" 'og:title=Ann Share — DJ AppShare' "og:image:alt=Ann Share's photo"
-page "/u/ link: canonical is /people/" "/u/$ANN" "canonical=$B/people/$ANN"
+page "person with a photo: photo as og:image" "$(purl $ANN)" "${COMMON[@]}" "og:image=$B$PH" 'og:image#=1' "twitter:image=$B$PH" 'twitter:card=summary' 'og:type=profile' \
+  "canonical=$B$(purl $ANN)" "og:url=$B$(purl $ANN)" 'og:title=Ann Share — DJ AppShare' "og:image:alt=Ann Share's photo"
+r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$B/u/$ANN"); [ "$r" = "301 $B$(purl $ANN)" ] && ok "/u/ link: 301 to /people/<username>" || bad "/u/ link" "$r"
 as shbob POST /api/me/profile '{"heading":"Edits & \"remixes\" <b>loud</b>"}' >/dev/null
-page "person with no photo: site card, heading in description (escaped)" "/people/$BOB" "${CARD[@]}" "${COMMON[@]}" "canonical=$B/people/$BOB" 'og:type=profile' \
+page "person with no photo: site card, heading in description (escaped)" "$(purl $BOB)" "${CARD[@]}" "${COMMON[@]}" "canonical=$B$(purl $BOB)" 'og:type=profile' \
   'og:description=Edits & "remixes" <b>loud</b>. Bob Share on DJ AppShare: apps built, apps added and wiki edits.'
-h=$(curl -s "$B/people/$BOB"); echo "$h" | grep -q '<b>loud' && bad "raw tag from heading" "found" || ok "no raw tag from the heading"
+h=$(curl -s "$B$(purl $BOB)"); echo "$h" | grep -q '<b>loud' && bad "raw tag from heading" "found" || ok "no raw tag from the heading"
 sqlx "UPDATE users SET photo = NULL, avatar_url = 'https://avatars.githubusercontent.com/u/42?v=4' WHERE id = $BOB"
-page "GitHub avatar counts as their photo" "/people/$BOB" "og:image=https://avatars.githubusercontent.com/u/42?v=4" 'og:image:secure_url=https://avatars.githubusercontent.com/u/42?v=4'
+page "GitHub avatar counts as their photo" "$(purl $BOB)" "og:image=https://avatars.githubusercontent.com/u/42?v=4" 'og:image:secure_url=https://avatars.githubusercontent.com/u/42?v=4'
 
 echo "Step 5 of 5: every page sends exactly one set, all inside <head>"
-for pth in / /about /submit /leaderboard /leaderboard/contributors /people "/app/$SLUG" "/app/$SLUG/history" "/people/$ANN" "/people/$BOB" /no-such-page; do
+for pth in / /about /submit /leaderboard /leaderboard/contributors /people "/app/$SLUG" "/app/$SLUG/history" "$(purl $ANN)" "$(purl $BOB)" /no-such-page; do
   page "one set in <head>: $pth" "$pth" 'og:site_name#=1' 'og:type#=1' 'twitter:card#=1' 'twitter:image#=1' 'description#=1'
 done
 v=$(curl -s -D - -o /dev/null "$B/" | grep -ci '^etag'); [ "$v" = 0 ] && ok "no stale ETag on rewritten pages" || bad "etag" "$v"

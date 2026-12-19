@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261219rc';
-import { openEditor } from './edit.js?v=20261219rc';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261219r2';
+import { openEditor } from './edit.js?v=20261219r2';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -157,7 +157,7 @@ function builtBy() {
   if (pr.site && !blinks.some(l => l.kind === 'site')) blinks.unshift({ kind: 'site', url: pr.site });
   if (pr.social && !blinks.some(l => l.kind === pr.social.kind)) blinks.push({ kind: pr.social.kind, url: pr.social.url });
   const line = pr.heading || b.line;
-  const nm = pr.id ? `<a href="/people/${Number(pr.id)}">${esc(who)}</a>` : esc(who);
+  const nm = pr.id ? `<a href="${pr.username && /^[A-Za-z0-9_-]{3,30}$/.test(pr.username) ? '/people/' + pr.username : '/people/' + Number(pr.id)}">${esc(who)}</a>` : esc(who);
   const links = blinks.map(l => LINK_ICON[l.kind] ? `<a href="${esc(safeUrl(l.url))}" rel="noopener nofollow" target="_blank"><svg><use href="#${LINK_ICON[l.kind][0]}"/></svg>${LINK_ICON[l.kind][1]}</a>` : '').join('');
   const note = a.source === 'github' ? 'From the GitHub repo owner' : 'Named by the person who shared it';
   let claim = '';
@@ -178,7 +178,7 @@ function builtBy() {
   const more = total > 5 ? ` and ${total - 5} more` : '';
   return `<section class="builtby" id="sec-builder" aria-label="Built by">
       <p class="lbl"><span class="lbltxt">Built by</span> ${unclaimed ? `<span class="unclaimed-note" style="display:inline">${note}</span>` : '<span class="claimed"><svg width="12" height="12"><use href="#check"/></svg>Claimed</span>'}<span class="lblr">${edBtn('builder')}</span></p>
-      <div class="who">${ph}<div><div class="nm">${nm}</div>${listed ? `<div class="listed">Listed as ${esc(listed)}</div>` : ''}${b.login && a.source === 'github' ? `<div style="font-size:13px;color:var(--ink-3)">@${esc(b.login)}</div>` : ''}</div></div>
+      <div class="who">${ph}<div><div class="nm">${nm}</div>${listed ? `<div class="listed">Listed as ${esc(listed)}</div>` : ''}${pr.username ? `<div class="bbhandle">@${esc(pr.username)}</div>` : b.login && a.source === 'github' ? `<div style="font-size:13px;color:var(--ink-3)">@${esc(b.login)}</div>` : ''}</div></div>
       ${line ? `<p class="line">${esc(line)}</p>` : '<div style="height:var(--s3)"></div>'}
       ${pr.bio ? `<p class="line bbio">${esc(pr.bio)}</p>` : ''}
       ${links ? `<div class="links">${links}</div>` : ''}

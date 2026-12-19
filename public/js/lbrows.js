@@ -1,10 +1,15 @@
 // DJ AppShare — Leaderboard + People shared bits (12/18): rows, initials circles, period switch, URL state.
-import { esc, betaBadge, plural, ghStats } from './common.js?v=20261219rc';
+import { esc, betaBadge, plural, ghStats } from './common.js?v=20261219r2';
 
 export const PERIODS = [['week', 'This week'], ['month', 'This month'], ['all', 'All time']];
 export const PERIOD_WORDS = { week: 'this week', month: 'this month', all: 'all time' };
 export const num = n => Number(n || 0).toLocaleString('en-US');
-export const personUrl = id => `/people/${Number(id)}`;
+// /people/<username> (Danny 12/19); an account that never picked one still has /people/<id>
+const UNAME = /^[A-Za-z0-9_-]{3,30}$/;
+export const personUrl = (id, username) => username && UNAME.test(username) ? `/people/${username}` : `/people/${Number(id)}`;
+// "@username" under a real name; nothing when the name shown already is the username
+// (no real name: the name IS the username, so the line stays empty but keeps its height, so rows line up: Sloane 12/19)
+export const handle = p => p.username && p.name && p.name.toLowerCase() !== p.username.toLowerCase() ? `<span class="handle">@${esc(p.username)}</span>` : '<span class="handle" aria-hidden="true">&nbsp;</span>';
 
 // URL state: ?period=week|month|all (default month) &by=votes|clicks (default votes)
 export function readState() {
@@ -50,9 +55,9 @@ export function who(p, cls = '') {
 }
 
 const thumb = a => a.shot ? `<span class="thumb"><img src="${esc(a.shot)}" alt="" loading="lazy"></span>` : '<span class="thumb none"></span>';
-const byWho = a => a.builder ? (a.builder_id ? `by <a href="${personUrl(a.builder_id)}">${esc(a.builder)}</a>` : `by ${esc(a.builder)}`) : '';
+const byWho = a => a.builder ? (a.builder_id ? `by <a href="${personUrl(a.builder_id, a.builder_username)}">${esc(a.builder)}</a>` : `by ${esc(a.builder)}`) : '';
 // a person's name: a link to their page, or plain "someone" if they chose to hide
-const personName = p => p.id ? `<a class="name" href="${personUrl(p.id)}">${esc(p.name)}</a>` : `<span class="name anon">${esc(p.name)}</span>`;
+const personName = p => p.id ? `<a class="name" href="${personUrl(p.id, p.username)}">${esc(p.name)}</a>${handle(p)}` : `<span class="name anon">${esc(p.name)}</span>`;
 const pct = (n, top) => top ? Math.max(3, Math.round(100 * n / top)) : 0;
 
 export function appRow(a, by, { full = false, top = 0 } = {}) {

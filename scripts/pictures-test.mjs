@@ -22,6 +22,7 @@ const IMG = /^\/img\/[a-f0-9]{32}\.(png|jpg|webp|gif)$/;
 // ---------- part 1: the Worker's code in Node ----------
 const dir = mkdtempSync(join(tmpdir(), 'djas-pics-'));
 const lib = join(dir, 'w.mjs');
+writeFileSync(join(dir, 'usernames.js'), readFileSync(join(ROOT, 'src/usernames.js'), 'utf8'));   // worker.js imports it
 writeFileSync(lib, readFileSync(join(ROOT, 'src/worker.js'), 'utf8')
   + '\nexport { githubInfo, readmeImages, imageSize, imgUrlOk, bigEnough, releaseImages, folderImages, socialPreview, copyImages, shotList, sniff, fetchImage, readmeText };\n');
 const W = await import(pathToFileURL(lib).href);

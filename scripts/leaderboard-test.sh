@@ -10,6 +10,8 @@ jar() { echo "/tmp/djas-lb-$1.jar"; }
 sqlq() { curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"; }
 sqlx() { local r; r=$(sqlq "$1"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 sqlv() { sqlq "$1" | python3 -c "import json,sys;print(json.load(sys.stdin)['results'][0][0]['v'])"; }
+# person pages live at /people/<username> since 12/19 (/people/<id> 301s there)
+purl() { sqlv "SELECT '/people/' || COALESCE(username, id) AS v FROM users WHERE id = $1"; }
 tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }   # own address per test user (sign-in limit)
 signin() { local J; J=$(jar $1)
   # re-runs: keep a still-good session (sign-in links are rate-limited per email)
@@ -101,18 +103,19 @@ r=$(py "/api/leaderboard/contributors?period=all" "[x['rank'] for x in d['rows']
 echo "Step 6 of 7: pages, People, person, redirect, privacy"
 r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$B/popular"); echo "$r" | grep -q '^301 .*/leaderboard/apps?by=clicks$' && ok "/popular 301 -> Top apps by clicks" || bad "popular" "$r"
 r=$(curl -s -o /dev/null -w '%{http_code}' "$B/popular.html"); [ "$r" = 301 ] && ok "/popular.html 301 too" || bad "popular.html" "$r"
-for u in /leaderboard /leaderboard/apps /leaderboard/builders /leaderboard/contributors /people "/people/$EVE" "/u/$EVE"; do code=$(curl -s -o /dev/null -w '%{http_code}' "$B$u"); [ "$code" = 200 ] && ok "page $u" || bad "page $u" $code; done
+for u in /leaderboard /leaderboard/apps /leaderboard/builders /leaderboard/contributors /people "$(purl $EVE)"; do code=$(curl -s -o /dev/null -w '%{http_code}' "$B$u"); [ "$code" = 200 ] && ok "page $u" || bad "page $u" $code; done
 for u in /leaderboard/nope /people/abc /people/999999; do code=$(curl -s -o /dev/null -w '%{http_code}' "$B$u"); [ "$code" = 404 ] && ok "404 $u" || bad "404 $u" $code; done
 t=$(get /leaderboard/apps | grep -o '<title>[^<]*'); [ "$t" = "<title>Top apps — DJ AppShare" ] && ok "title: Top apps" || bad "title" "$t"
-t=$(get "/people/$EVE" | grep -o '<title>[^<]*'); [ "$t" = "<title>DJ Eve — DJ AppShare" ] && ok "title: person" || bad "person title" "$t"
-H=$(curl -sI "$B/people/$EVE"); echo "$H" | grep -qi "content-security-policy" && ok "CSP on person page" || bad "csp" ""
+for u in "/people/$EVE" "/u/$EVE"; do r=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$B$u"); [ "$r" = "301 $B$(purl $EVE)" ] && ok "$u 301 -> $(purl $EVE)" || bad "id link $u" "$r"; done
+t=$(get "$(purl $EVE)" | grep -o '<title>[^<]*'); [ "$t" = "<title>DJ Eve — DJ AppShare" ] && ok "title: person" || bad "person title" "$t"
+H=$(curl -sI "$B$(purl $EVE)"); echo "$H" | grep -qi "content-security-policy" && ok "CSP on person page" || bad "csp" ""
 r=$(py "/api/people" "[p['name'] for p in d['people']]")
 o=$(echo "$r" | python3 -c "import sys,ast;n=ast.literal_eval(sys.stdin.read());k=lambda s:s[3:].lower() if s.lower().startswith('dj ') else s.lower();print('yes' if n==sorted(n,key=k) else 'no')")
 [ "$o" = yes ] && ok "People A–Z, a leading DJ ignored ($r)" || bad "people order" "$r"
 r=$(py "/api/people" "[(p['name'],bool(p['built'])) for p in d['people'] if p['id'] in ($EVE,$ANA)]"); [ "$r" = "[('Ana Ruiz', False), ('DJ Eve', True)]" ] && ok "Builder flag only with a claimed app ($r)" || bad "builder flag" "$r"
 r=$(py "/api/people/$EVE" "(d['person']['counts'], [a['slug'] for a in d['person']['built']])"); echo "$r" | grep -q "'built': 1.*\['sw1tcher'\]" && ok "person: apps built ($r)" || bad "person built" "$r"
 r=$(py "/api/people/$ANA" "[(e['type'],e['slug']) for e in d['person']['recent']][:3]"); echo "$r" | grep -q "restore" && ok "person: recent edits ($r)" || bad "recent" "$r"
-ALL=$(get /api/people; get "/api/people/$EVE"; get "/api/leaderboard?period=all"; get "/people/$EVE")
+ALL=$(get /api/people; get "/api/people/$EVE"; get "/api/leaderboard?period=all"; get "$(purl $EVE)")
 echo "$ALL" | grep -qiE '@example\.com|"email"|banned_reason|"test"' && bad "privacy" "email or ban info leaked" || ok "no emails or ban reasons in any board, People or person data"
 r=$(curl -sI "$B/api/leaderboard" | grep -i '^cache-control' | tr -d '\r'); echo "$r" | grep -q 'max-age=300' && ok "board API cacheable 5 min ($r)" || bad "cache" "$r"
 r=$(py "/api/leaderboard/apps?period=all&offset=1" "(d['offset'], len(d['rows'])==min(25, d['total']))"); [ "$r" = "(0, True)" ] && ok "odd offsets round down to a whole page (one cache entry per page)" || bad "offset round" "$r"

@@ -1,3 +1,3 @@
-import { boot, intro } from './common.js?v=20261219rc';
+import { boot, intro } from './common.js?v=20261219r2';
 boot();
 intro();

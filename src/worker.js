@@ -1,5 +1,6 @@
 // DJ AppShare — Cloudflare Worker (API + app pages + weekly link check)
 // Static pages live in ./public (Workers static assets). D1 = DB, R2 = SHOTS, Email = EMAIL.
+import { usernameProblem, usernameCandidates, USERNAME_MAX } from './usernames.js';
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
@@ -98,9 +99,15 @@ async function currentUser(req, env) {
   const tok = cookie(req, 'as_s');
   if (!tok) return null;
   const row = await env.DB.prepare(
-    'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+    'SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.merged_into IS NULL'
   ).bind(await sha256(tok), now()).first();
   if (!row) return null;
+  // an account from before usernames (12/19) that has a name: give it a username now (the backfill missed it)
+  // (one try per account per Worker instance: a failure falls back to the "Pick a username" box, no retry on every request)
+  if (!row.username && (row.name || row.github_login) && !giveTried.has(row.id)) {
+    giveTried.add(row.id);
+    row.username = await giveUsername(env, row.id, row.github_login || row.name);
+  }
   row.admin = isAdmin(row, env);
   row.mod = row.admin || row.role === 'moderator';   // moderators: reports, hide, delete comments, lock, revert, ban
   row.banned = !!row.banned_at;
@@ -118,7 +125,7 @@ function isAdmin(u, env) {
 // hidden (1) pages: moderators see them; removed (2) pages: the admin only
 const canSeeHidden = (u, a) => !a.hidden || (a.hidden === 2 ? !!(u && u.admin) : !!(u && u.mod));
 const needUser = u => { if (!u) fail(401, 'Sign in first.'); return u; };
-const publicName = u => u ? (u.name || u.github_login || 'someone') : 'someone';
+const publicName = u => u ? (u.name || u.username || u.github_login || 'someone') : 'someone';
 
 async function startSession(env, userId) {
   const tok = randomToken();
@@ -173,7 +180,7 @@ function verifyPage(req) {
     { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }
 
-async function verifyPost(req, env) {
+async function verifyPost(req, env, ctx) {
   const form = await req.formData();
   const tok = String(form.get('t') || '');
   const h = await sha256(tok);
@@ -183,11 +190,12 @@ async function verifyPost(req, env) {
   }
   const claimed = await env.DB.prepare('UPDATE login_tokens SET used = 1 WHERE token_hash = ? AND used = 0').bind(h).run();
   if (!claimed.meta.changes) return new Response(null, { status: 303, headers: { location: '/?signin=expired' } });
-  let user = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(row.email).first();
+  let user = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND merged_into IS NULL').bind(row.email).first();
   if (!user) {
     user = await env.DB.prepare('INSERT INTO users (email, created_at) VALUES (?, ?) RETURNING *').bind(row.email, now()).first();
   }
   const c = await startSession(env, user.id);
+  later(ctx, checkGravatar(env, user));
   return new Response(null, { status: 303, headers: { location: safeNext(row.next), 'set-cookie': c } });
 }
 
@@ -211,7 +219,7 @@ async function githubCallback(req, env) {
   const code = url.searchParams.get('code') || '';
   const back = loc => new Response(null, { status: 303, headers: { location: loc, 'set-cookie': setCookie('as_st', '', 0) } });
   if (!githubEnabled(env) || !code || !state || cookie(req, 'as_st') !== state) return back('/?signin=failed');
-  const st = await env.DB.prepare('DELETE FROM oauth_states WHERE state = ? AND expires_at > ? RETURNING next').bind(state, now()).first();
+  const st = await env.DB.prepare('DELETE FROM oauth_states WHERE state = ? AND expires_at > ? AND verifier IS NULL RETURNING next').bind(state, now()).first();
   if (!st) return back('/?signin=failed');
   const tr = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
@@ -225,18 +233,22 @@ async function githubCallback(req, env) {
   const ur = await fetch('https://api.github.com/user', { headers: { authorization: `Bearer ${tj.access_token}`, 'user-agent': 'djappshare', accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(10000) }).catch(() => null);
   if (!ur || !ur.ok) return back('/?signin=failed');
   const gh = await ur.json();
-  let user = await env.DB.prepare('SELECT * FROM users WHERE github_id = ?').bind(gh.id).first();
+  let user = await env.DB.prepare('SELECT * FROM users WHERE github_id = ? AND merged_into IS NULL').bind(gh.id).first();
   if (user) {
     await env.DB.prepare('UPDATE users SET github_login = ?, avatar_url = ? WHERE id = ?').bind(gh.login, gh.avatar_url, user.id).run();
+    if (!user.username) await giveUsername(env, user.id, gh.login);
   } else {
-    // Already signed in by email? Attach GitHub to that account (lets email users claim apps).
+    // Already signed in (email or Google)? Attach GitHub to that account (lets them claim apps; one account, two ways in).
     const current = await currentUser(req, env);
     if (current && !current.github_id) {
       await env.DB.prepare('UPDATE users SET github_id = ?, github_login = ?, avatar_url = ? WHERE id = ?').bind(gh.id, gh.login, gh.avatar_url, current.id).run();
+      if (!current.username) await giveUsername(env, current.id, gh.login);
       user = current;
     } else {
-      user = await env.DB.prepare('INSERT INTO users (github_id, github_login, name, avatar_url, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *')
-        .bind(gh.id, gh.login, gh.login, gh.avatar_url, now()).first();
+      // a new account: the GitHub login is public already, so it becomes the username (real name left empty)
+      user = await env.DB.prepare('INSERT INTO users (github_id, github_login, avatar_url, created_at) VALUES (?, ?, ?, ?) RETURNING *')
+        .bind(gh.id, gh.login, gh.avatar_url, now()).first();
+      await giveUsername(env, user.id, gh.login);
     }
   }
   const c = await startSession(env, user.id);
@@ -246,20 +258,182 @@ async function githubCallback(req, env) {
   return new Response(null, { status: 303, headers: h });
 }
 
+
+// ---------- Google sign-in (Danny 12/19) ----------
+// OAuth 2.0 authorization code flow with PKCE (S256), a one-time state (in a cookie AND the database) and a nonce
+// that must come back inside the id_token. Only accounts whose email Google has verified can sign in.
+// Who you are after a Google sign-in, in order: the account already linked to this Google account; the account you
+// are signed in to right now ("Connect Google"); the account with the same verified email (email or GitHub sign-up
+// that added that email); else a new account. Hidden until both secrets are set (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET).
+// The id_token comes straight from Google's token endpoint over HTTPS, so its claims are checked but not its signature
+// (Google's own guidance for this flow).
+const googleEnabled = env => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
+const GOOGLE_ISS = ['accounts.google.com', 'https://accounts.google.com'];
+// tests: token calls go to scripts/fake-google.mjs on 127.0.0.1 (same locks as the fake GitHub: DEV_LINKS=1 + a local site)
+const fakeBase = (env, v) => env.DEV_LINKS === '1' && LOCAL_SITE.test(env.SITE_URL || '') && /^http:\/\/127\.0\.0\.1:\d+$/.test(v || '') ? v : null;
+const googleTokenUrl = env => { const f = fakeBase(env, env.GOOGLE_API); return f ? f + '/token' : GOOGLE_TOKEN; };
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// WITH the trailing slash: that is the exact URI registered in Google Cloud (project dj-appshare, 12/19). Google matches it to the letter.
+const googleRedirect = env => `${siteBase(env)}/api/auth/google/callback/`;
+
+async function googleStart(req, env) {
+  if (!googleEnabled(env)) return new Response(null, { status: 303, headers: { location: '/?signin=nogoogle' } });
+  await rateLimit(env, 'gostart:' + ipOf(req), 20, 3600);
+  const state = randomToken(16), nonce = randomToken(16);
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  const next = safeNext(new URL(req.url).searchParams.get('next'));
+  await env.DB.prepare('INSERT INTO oauth_states (state, next, verifier, nonce, expires_at) VALUES (?, ?, ?, ?, ?)').bind(state, next, verifier, nonce, now() + 600).run();
+  const u = new URL(GOOGLE_AUTH);
+  u.searchParams.set('client_id', env.GOOGLE_CLIENT_ID);
+  u.searchParams.set('redirect_uri', googleRedirect(env));
+  u.searchParams.set('response_type', 'code');
+  u.searchParams.set('scope', 'openid email profile');
+  u.searchParams.set('state', state);
+  u.searchParams.set('nonce', nonce);
+  u.searchParams.set('code_challenge', challenge);
+  u.searchParams.set('code_challenge_method', 'S256');
+  u.searchParams.set('prompt', 'select_account');
+  return new Response(null, { status: 302, headers: { location: u.toString(), 'set-cookie': setCookie('as_gst', state, 600) } });
+}
+
+function jwtClaims(t) {
+  const part = String(t || '').split('.')[1];
+  if (!part) return null;
+  try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((part.length + 3) % 4)), c => c.charCodeAt(0)))); }
+  catch { return null; }
+}
+// only Google's own photo host, https, asked at 256 px
+function googlePicUrl(v) {
+  try {
+    const u = new URL(String(v || ''));
+    if (u.protocol !== 'https:' || !u.hostname.endsWith('.googleusercontent.com') || u.username || u.port) return null;
+    return u.href.replace(/=s\d+(-c)?$/, '=s256-c');
+  } catch { return null; }
+}
+
+async function googleCallback(req, env, ctx) {
+  const url = new URL(req.url);
+  const state = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
+  const back = loc => new Response(null, { status: 303, headers: { location: loc, 'set-cookie': setCookie('as_gst', '', 0) } });
+  if (!googleEnabled(env) || !code || !state || code.length > 2000 || cookie(req, 'as_gst') !== state) return back('/?signin=failed');
+  const st = await env.DB.prepare('DELETE FROM oauth_states WHERE state = ? AND expires_at > ? AND verifier IS NOT NULL RETURNING next, verifier, nonce').bind(state, now()).first();
+  if (!st) return back('/?signin=failed');
+  const tr = await fetch(googleTokenUrl(env), {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: googleRedirect(env), grant_type: 'authorization_code', code_verifier: st.verifier }),
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => null);
+  if (!tr || !tr.ok) return back('/?signin=failed');
+  const tj = await tr.json().catch(() => ({}));
+  const c = jwtClaims(tj.id_token);
+  if (!c || !GOOGLE_ISS.includes(c.iss) || c.aud !== env.GOOGLE_CLIENT_ID || !(Number(c.exp) > now()) || c.nonce !== st.nonce
+    || typeof c.sub !== 'string' || !/^[0-9A-Za-z_-]{1,255}$/.test(c.sub)) return back('/?signin=failed');
+  const email = clean(c.email, 200).toLowerCase();
+  if (c.email_verified !== true || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return back('/?signin=unverified');
+  const pic = googlePicUrl(c.picture);
+  let user = await env.DB.prepare('SELECT * FROM users WHERE google_sub = ? AND merged_into IS NULL').bind(c.sub).first();
+  if (!user) {
+    const current = await currentUser(req, env);
+    if (current && !current.google_sub) user = current;                                                    // Connect Google
+    else user = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND merged_into IS NULL').bind(email).first();   // same verified email
+    if (user) {
+      let r;
+      try { r = await env.DB.prepare('UPDATE users SET google_sub = ? WHERE id = ? AND google_sub IS NULL').bind(c.sub, user.id).run(); }
+      catch { return back('/?signin=failed'); }   // another tab linked this Google account a moment ago
+      if (!r.meta.changes) return back('/?signin=failed');
+      // a GitHub-only account gets the verified email too (so email sign-in finds it), unless another account has it
+      if (!user.email) await env.DB.prepare('UPDATE users SET email = ? WHERE id = ? AND email IS NULL AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?)').bind(email, user.id, email).run();
+    } else {
+      try {
+        user = await env.DB.prepare('INSERT INTO users (email, google_sub, google_pic, created_at) VALUES (?, ?, ?, ?) RETURNING *').bind(email, c.sub, pic, now()).first();
+      } catch {   // two tabs at once: the other one made it
+        user = await env.DB.prepare('SELECT * FROM users WHERE google_sub = ? OR email = ?').bind(c.sub, email).first();
+        if (!user) return back('/?signin=failed');
+      }
+    }
+  }
+  if (pic !== user.google_pic) await env.DB.prepare('UPDATE users SET google_pic = ? WHERE id = ?').bind(pic, user.id).run();
+  await dropPersonCache(env, user.id);
+  const sc = await startSession(env, user.id);
+  later(ctx, checkGravatar(env, { ...user, email: user.email || email }));
+  const h = new Headers({ location: safeNext(st.next) });
+  h.append('set-cookie', sc);
+  h.append('set-cookie', setCookie('as_gst', '', 0));
+  return new Response(null, { status: 303, headers: h });
+}
+// run after the response when the platform lets us (ctx), else right away
+const later = (ctx, p) => { const q = Promise.resolve(p).catch(e => console.error('later', e && e.message)); if (ctx && ctx.waitUntil) ctx.waitUntil(q); return q; };
+
 async function logout(req, env) {
   const tok = cookie(req, 'as_s');
   if (tok) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(tok)).run();
   return json({ ok: true }, 200, { 'set-cookie': setCookie('as_s', '', 0) });
 }
 
+// ---------- usernames + real names (Danny 12/19) ----------
+// username = the unique handle (/people/<username>, see src/usernames.js). Real name = optional, shown on the boards
+// and the person page with @username under it; everywhere a name shows it falls back to the username.
+const REAL_NAME_MAX = 50;
+function realName(v) {
+  const n = oneLine(v, REAL_NAME_MAX + 1);
+  if (!n) return null;
+  if (n.length > REAL_NAME_MAX) fail(400, `Keep your real name to ${REAL_NAME_MAX} characters.`);
+  if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'’&_-]*$/u.test(n)) fail(400, 'Your real name can have letters, numbers, spaces, dots, dashes and apostrophes.');
+  if (/^dj\s*app\s*share$/i.test(n.replace(/[._-]/g, ' '))) fail(400, 'That name is taken. Pick another.'); // the seed account's name
+  return n;
+}
+// is this username free for this user? (another account's current or old username = taken)
+async function usernameFree(env, name, uid) {
+  return !(await env.DB.prepare(`SELECT 1 FROM users WHERE username = ?1 COLLATE NOCASE AND id != ?2
+      UNION ALL SELECT 1 FROM old_usernames WHERE username = ?1 COLLATE NOCASE AND user_id != ?2 LIMIT 1`).bind(name, uid).first());
+}
+// give an account without a username one made from `raw` (GitHub login or the name they typed). Never fails a sign-in.
+const giveTried = new Set();
+async function giveUsername(env, uid, raw) {
+  try {
+    for (const c of usernameCandidates(raw, randomToken(2))) {
+      if (!(await usernameFree(env, c, uid))) continue;
+      try {
+        const r = await env.DB.prepare('UPDATE users SET username = ? WHERE id = ? AND username IS NULL').bind(c, uid).run();
+        if (r.meta.changes) return c;
+        // lost a race to another request: use the name that one gave
+        const got = await env.DB.prepare('SELECT username FROM users WHERE id = ?').bind(uid).first('username');
+        return got || null;
+      } catch { /* taken a moment ago: next */ }
+    }
+  } catch (e) { console.error('giveUsername', e && e.message); }
+  return null;
+}
+// rename: the old one keeps pointing here (301) and stays theirs. 5 renames in 30 days, at most.
+// `extra` statements (the rest of a profile save) go in the same batch, so a failed save never spends a rename.
+async function changeUsername(env, user, next, extra = []) {
+  const bad = usernameProblem(next);
+  if (bad) fail(400, bad);
+  if (user.username === next) { if (extra.length) await env.DB.batch(extra); return next; }
+  if (!(await usernameFree(env, next, user.id))) fail(409, 'That username is taken. Pick another.');
+  if (user.username) await rateLimit(env, 'uname:' + user.id, 5, 30 * DAY, 'You changed your username a lot lately. Try again later.');   // picking the first one is free
+  const st = [];
+  if (user.username && user.username.toLowerCase() !== next.toLowerCase())
+    st.push(env.DB.prepare('INSERT INTO old_usernames (username, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT(username) DO NOTHING').bind(user.username, user.id, now()));
+  st.push(env.DB.prepare('DELETE FROM old_usernames WHERE username = ? COLLATE NOCASE AND user_id = ?').bind(next, user.id));
+  st.push(env.DB.prepare('UPDATE users SET username = ? WHERE id = ?').bind(next, user.id), ...extra);
+  try { await env.DB.batch(st); } catch { fail(409, 'That username is taken. Pick another.'); }
+  return next;
+}
+// Old API (before 12/19, kept for open tabs and scripts): sets the real name, and a username from it if there is none yet.
 async function setName(req, env, user) {
   needUser(user);
   const b = await body(req);
-  const name = clean(b.name, 30);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{1,29}$/.test(name)) fail(400, 'Use 2 to 30 letters, numbers, dots, dashes or spaces.');
-  if (/^dj\s*app\s*share$/i.test(name.replace(/[._-]/g, ' '))) fail(400, 'That name is taken. Pick another.'); // the seed account's name
+  const name = realName(b.name);
+  if (!name) fail(400, 'Type a name.');
   await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(name, user.id).run();
-  return json({ ok: true, name });
+  const username = user.username || await giveUsername(env, user.id, name);
+  await dropPersonCache(env, user.id);
+  return json({ ok: true, name, username });
 }
 
 // "Hide me from People" (Danny 12/18): off the People list, no person page, "someone" on the boards. Takes up to 5 min (edge cache).
@@ -272,8 +446,10 @@ async function setHidden(req, env, user) {
 }
 
 const meJson = (u, env) => ({
-  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.name && !u.github_login, profile: myProfile(u), photo_locked: !!u.photo_locked } : null,
+  user: u ? { id: u.id, name: nameOf(u), username: u.username || null, real_name: u.name || '', github_login: u.github_login || null, has_email: !!u.email, has_google: !!u.google_sub,
+    admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.username, profile: myProfile(u), photo_locked: !!u.photo_locked } : null,
   github: githubEnabled(env),
+  google: googleEnabled(env),
 });
 
 // ---------- GitHub auto-fill ----------
@@ -685,7 +861,21 @@ async function githubInfo(env, input, { light = false, store = null, first = [] 
 // JPEG (64-512 px), strips every metadata block (EXIF, GPS, comments), and stores it in R2 as /img/<random>.jpg.
 const PROFILE_HEADING = 60, PROFILE_BIO = 280, PHOTO_MAX_BYTES = 300 * 1024;
 const photoOf = r => r && typeof r.photo === 'string' && /^\/img\/[a-z0-9-]{1,64}\.jpg$/.test(r.photo) ? r.photo : null;
-const picOf = r => photoOf(r) || avatarOf(r.avatar_url);
+// Auto photos (Danny 12/19), in this order: their own upload > Google photo > GitHub avatar > Gravatar > initials (null).
+// A moderator's photo lock (users.photo_locked) also hides the auto photos: initials only until a moderator allows photos.
+const gravatarOf = r => r && typeof r.gravatar === 'string' && /^\/img\/gv[a-f0-9]{24}\.(jpg|png|gif|webp)$/.test(r.gravatar) ? r.gravatar : null;
+function autoPic(r) {
+  if (!r || r.photo_locked) return null;
+  const g = googlePicUrl(r.google_pic);
+  if (g) return { url: g, from: 'Google' };
+  const gh = avatarOf(r.avatar_url);
+  if (gh) return { url: gh, from: 'GitHub' };
+  const gv = gravatarOf(r);
+  return gv ? { url: gv, from: 'Gravatar' } : null;
+}
+const picOf = r => photoOf(r) || (autoPic(r) || {}).url || null;
+// every query that feeds picOf / nameOf / personUrl selects these (u = the users table)
+const WHO_COLS = 'u.id, u.name, u.username, u.github_login, u.avatar_url, u.photo, u.photo_locked, u.google_pic, u.gravatar';
 // one line, no control characters, spaces collapsed
 const oneLine = (v, max) => clean(String(v ?? '').replace(/\s+/g, ' '), max);
 // plain text: keep single line breaks, at most one blank line in a row
@@ -719,7 +909,7 @@ function profileOf(r) {
   if (r.site_url) o.site = r.site_url;
   return o;
 }
-const myProfile = u => ({ photo: photoOf(u), heading: u.heading || '', bio: u.bio || '', social_url: u.social_url || '', site_url: u.site_url || '' });
+const myProfile = u => ({ photo: photoOf(u), auto_photo: autoPic(u), heading: u.heading || '', bio: u.bio || '', social_url: u.social_url || '', site_url: u.site_url || '' });
 
 async function saveProfile(req, env, user) {
   needUser(user);
@@ -729,10 +919,19 @@ async function saveProfile(req, env, user) {
   if (heading.length > PROFILE_HEADING) fail(400, `Keep the heading to ${PROFILE_HEADING} characters.`);
   if (bio.length > PROFILE_BIO) fail(400, `Keep the description to ${PROFILE_BIO} characters.`);
   const social = socialUrl(b.social_url), site = siteUrl(b.site_url);
-  await env.DB.prepare('UPDATE users SET heading = ?, bio = ?, social_url = ?, site_url = ?, profile_at = ? WHERE id = ?')
-    .bind(heading || null, bio || null, social, site, now(), user.id).run();
+  // one box (Danny 12/19): username + real name ride along with the rest. Each is only touched when sent.
+  const name = 'real_name' in b ? realName(b.real_name) : user.name;
+  let username = user.username;
+  const save = env.DB.prepare('UPDATE users SET heading = ?, bio = ?, social_url = ?, site_url = ?, name = ?, profile_at = ? WHERE id = ?')
+    .bind(heading || null, bio || null, social, site, name || null, now(), user.id);
+  if ('username' in b) {
+    const want = clean(b.username, USERNAME_MAX + 1).replace(/^@/, '');
+    if (!want) fail(400, 'Pick a username.');
+    username = await changeUsername(env, user, want, [save]);   // one batch: name + profile land together or not at all
+  } else await save.run();
   await dropPersonCache(env, user.id);
-  return json({ ok: true, profile: { ...myProfile({ ...user, heading, bio, social_url: social, site_url: site }), photo: photoOf(user) } });
+  const nu = { ...user, heading, bio, social_url: social, site_url: site, name, username };
+  return json({ ok: true, profile: myProfile(nu), name: nameOf(nu), username, real_name: name || '' });
 }
 
 // Walk the whole JPEG: keep only what's needed to draw the picture. Drop APP1-APP15 (EXIF, XMP, GPS, ICC) and COM
@@ -859,6 +1058,50 @@ async function sweepClearedPhotos(env) {
   }
   if (gone || failed) console.log(`cleared photos: ${gone} deleted for good, ${failed} failed`);
 }
+// ---------- Gravatar (Danny 12/19) ----------
+// For accounts with an email: ask Gravatar (d=404, so no fake default picture; r=g only) and, if there is one, COPY it
+// into our storage as /img/gv<content hash>.<ext>. Pages never link Gravatar itself, so the email's hash never shows.
+// Checked at sign-in (after the response) and re-checked by the daily cron every 30 days; a failed check retries next day.
+const GRAVATAR_EVERY = 30 * DAY, GRAVATAR_MAX_BYTES = 1024 * 1024;
+const gravatarBase = env => fakeBase(env, env.GRAVATAR_API) || 'https://gravatar.com';
+async function checkGravatar(env, u) {
+  if (!u || !u.email || !u.id) return;
+  const t = now();
+  const claim = await env.DB.prepare('UPDATE users SET gravatar_at = ? WHERE id = ? AND merged_into IS NULL AND (gravatar_at IS NULL OR gravatar_at < ?)').bind(t, u.id, t - GRAVATAR_EVERY).run();
+  if (!claim.meta.changes) return;   // checked lately (or another sign-in is checking right now)
+  const retry = () => env.DB.prepare('UPDATE users SET gravatar_at = ? WHERE id = ?').bind(t - GRAVATAR_EVERY + DAY, u.id).run().catch(() => { });
+  try { await fetchGravatar(env, u, retry); }
+  catch (e) { console.error('gravatar', u.id, e && e.message); await retry(); }   // any failure: try again tomorrow, not in 30 days
+}
+async function fetchGravatar(env, u, retry) {
+  const hash = await sha256(String(u.email).trim().toLowerCase());
+  let r;
+  try { r = await fetch(`${gravatarBase(env)}/avatar/${hash}?s=256&d=404&r=g`, { redirect: 'follow', headers: { 'user-agent': GH_UA, accept: 'image/*' }, signal: AbortSignal.timeout(6000) }); }
+  catch { return retry(); }
+  const cur = await env.DB.prepare('SELECT gravatar FROM users WHERE id = ?').bind(u.id).first('gravatar');
+  if (r.status === 404) { try { await r.body?.cancel(); } catch { } return setGravatar(env, u.id, cur, null); }
+  if (!r.ok) { try { await r.body?.cancel(); } catch { } return retry(); }
+  const bytes = await readCapped(r, GRAVATAR_MAX_BYTES).catch(() => null);
+  const kind = bytes && sniff(bytes), dim = kind && imageSize(bytes, kind[1]);
+  if (!dim || dim[0] < 32 || dim[1] < 32) return retry();
+  const key = `gv${(await sha256(`${u.id}:${await sha256bytes(bytes)}`)).slice(0, 24)}.${kind[1]}`;   // per person, so one person's delete never hits another's file
+  if (cur === `/img/${key}`) return;   // same picture as last time
+  await env.SHOTS.put(key, bytes, { httpMetadata: { contentType: kind[0] } });   // file first, so the row never points at nothing
+  await env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO NOTHING').bind(key, u.id, kind[0], now()).run();
+  await setGravatar(env, u.id, cur, `/img/${key}`);
+}
+async function setGravatar(env, uid, old, path) {
+  if (old === path) return;
+  await env.DB.prepare('UPDATE users SET gravatar = ? WHERE id = ?').bind(path, uid).run();
+  if (old && gravatarOf({ gravatar: old })) await dropPhoto(env, old, uid);
+  await dropPersonCache(env, uid);
+}
+async function sweepGravatars(env) {
+  const { results } = await env.DB.prepare(`SELECT id, email FROM users WHERE email IS NOT NULL AND merged_into IS NULL AND banned_at IS NULL
+      AND (gravatar_at IS NULL OR gravatar_at < ?) ORDER BY gravatar_at ASC NULLS FIRST LIMIT 10`).bind(now() - GRAVATAR_EVERY).all();
+  for (const u of results) { try { await checkGravatar(env, u); } catch (e) { console.error('gravatar', u.id, e && e.message); } }
+}
+
 // the person page + API sit in the edge cache 5 min; a profile change shows at once on the person's own page
 async function dropPersonCache(env, id) {
   if (!/^https:/.test(env.SITE_URL || '') || typeof caches === 'undefined') return;
@@ -884,7 +1127,7 @@ function appJson(a, extra = {}) {
   };
 }
 
-const APP_SELECT = `SELECT a.*, COALESCE(u.name, u.github_login) AS shared_name FROM apps a LEFT JOIN users u ON u.id = a.shared_by`;
+const APP_SELECT = `SELECT a.*, COALESCE(u.name, u.username, u.github_login) AS shared_name FROM apps a LEFT JOIN users u ON u.id = a.shared_by`;
 
 async function listApps(env, user) {
   const { results } = await env.DB.prepare(`${APP_SELECT} WHERE a.hidden = 0 ORDER BY a.votes DESC, a.created_at DESC LIMIT 1000`).all();
@@ -905,11 +1148,11 @@ async function appDetail(env, user, slug) {
   if (!a || !canSeeHidden(user, a)) return null;
   const voted = user ? !!(await env.DB.prepare('SELECT 1 FROM votes WHERE app_id = ? AND user_id = ?').bind(a.id, user.id).first()) : false;
   const cm = await env.DB.prepare(
-    `SELECT c.id, c.parent_id, c.body, c.created_at, c.user_id, COALESCE(u.name, u.github_login) AS who
+    `SELECT c.id, c.parent_id, c.body, c.created_at, c.user_id, COALESCE(u.name, u.username, u.github_login) AS who
      FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.app_id = ? AND c.hidden = 0 ORDER BY c.created_at ASC LIMIT 500`
   ).bind(a.id).all();
   const vd = await env.DB.prepare(
-    `SELECT v.id, v.url, v.provider, v.title, v.thumb, v.duration, v.pinned, v.created_at, v.added_by, COALESCE(u.name, u.github_login) AS who
+    `SELECT v.id, v.url, v.provider, v.title, v.thumb, v.duration, v.pinned, v.created_at, v.added_by, COALESCE(u.name, u.username, u.github_login) AS who
      FROM videos v LEFT JOIN users u ON u.id = v.added_by WHERE v.app_id = ? AND v.hidden = 0 ORDER BY v.pinned DESC, v.created_at ASC`
   ).bind(a.id).all();
   const comments = cm.results.map(c => ({ id: c.id, parent_id: c.parent_id, body: c.body, created_at: c.created_at, who: c.who || 'someone', builder: !!a.claimed_by && c.user_id === a.claimed_by, mine: !!user && user.id === c.user_id }));
@@ -922,8 +1165,8 @@ async function appDetail(env, user, slug) {
   const clicks = await clickCounts(env, a.id, builderish);
   let builder_profile = null;
   if (a.claimed_by) {
-    const cu = await env.DB.prepare('SELECT id, name, github_login, avatar_url, photo, heading, bio, social_url, site_url, banned_at, role, hide_people FROM users WHERE id = ?').bind(a.claimed_by).first();
-    if (cu && !cu.banned_at && cu.role !== 'seed' && !cu.hide_people) builder_profile = { id: cu.id, name: cu.name || cu.github_login || null, photo: photoOf(cu), ...profileOf(cu) };
+    const cu = await env.DB.prepare(`SELECT ${WHO_COLS}, u.heading, u.bio, u.social_url, u.site_url, u.banned_at, u.role, u.hide_people FROM users u WHERE u.id = ?`).bind(a.claimed_by).first();
+    if (cu && !cu.banned_at && cu.role !== 'seed' && !cu.hide_people) builder_profile = { id: cu.id, username: cu.username || null, name: nameOf(cu), photo: picOf(cu), ...profileOf(cu) };
   }
   return appJson(a, {
     builder_profile,
@@ -936,13 +1179,13 @@ async function appDetail(env, user, slug) {
 async function wikiInfo(env, a) {
   const [list, top] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT r.user_id, COALESCE(u.name, u.github_login) AS who, COUNT(*) AS n, MIN(r.created_at) AS first
+      `SELECT r.user_id, COALESCE(u.name, u.username, u.github_login) AS who, COUNT(*) AS n, MIN(r.created_at) AS first
        FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ? AND r.user_id != ? GROUP BY r.user_id ORDER BY first ASC LIMIT 20`
     ).bind(a.id, a.shared_by),
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM revisions WHERE app_id = ?1) AS total,
               (SELECT COUNT(DISTINCT user_id) FROM revisions WHERE app_id = ?1 AND user_id != ?2) AS people,
-              r.id, r.created_at, COALESCE(u.name, u.github_login) AS who
+              r.id, r.created_at, COALESCE(u.name, u.username, u.github_login) AS who
        FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ?1 ORDER BY r.id DESC LIMIT 1`
     ).bind(a.id, a.shared_by),
   ]);
@@ -977,7 +1220,7 @@ async function spamBrake(env, user, kind) {
     app: 'SELECT COUNT(*) n FROM apps WHERE shared_by = ? AND created_at > ?',
     comment: 'SELECT COUNT(*) n FROM comments WHERE user_id = ? AND created_at > ?',
     video: 'SELECT COUNT(*) n FROM videos WHERE added_by = ? AND created_at > ?',
-    upload: "SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ? AND key NOT GLOB 'p*.jpg' AND key NOT GLOB 'cleared/*'",   // profile photos have their own limit; cleared ones aren't uploads
+    upload: "SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ? AND key NOT GLOB 'p*.jpg' AND key NOT GLOB 'gv*' AND key NOT GLOB 'cleared/*'",   // profile photos have their own limit; Gravatar copies and cleared ones aren't uploads
   }[kind];
   const n = await countSince(env, sql, user.id, now() - DAY);
   if (n >= limits[kind]) fail(429, fresh ? 'New accounts can only post a few times a day. Try again tomorrow.' : 'That\'s the limit for today. Try again tomorrow.');
@@ -1038,7 +1281,7 @@ async function appFields(env, b) {
 
 async function createApp(req, env, user) {
   needUser(user);
-  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  if (!user.username) fail(400, 'Pick a username first.');
   await spamBrake(env, user, 'app');
   const b = await body(req);
   if (b.source === 'github') {
@@ -1204,7 +1447,7 @@ const WIKI_CHECK = {
 
 async function editApp(req, env, user, slug) {
   needUser(user);
-  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  if (!user.username) fail(400, 'Pick a username first.');
   const { a, b, baseRev, before } = await startEdit(req, env, user, slug);
   const after = { ...before };
   const locked = lockedFor(user, a);
@@ -1239,7 +1482,7 @@ async function startEdit(req, env, user, slug) {
 
 async function revert(req, env, user, slug) {
   needUser(user);
-  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  if (!user.username) fail(400, 'Pick a username first.');
   const { a, b, baseRev, before } = await startEdit(req, env, user, slug);
   const id = Number(b.rev_id);
   if (!Number.isInteger(id)) fail(400, 'Pick a version.');
@@ -1266,7 +1509,7 @@ async function history(env, user, slug) {
   if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
   await ensureBase(env, a, await wikiState(env, a)); // only writes for a page that has never had one
   const { results } = await env.DB.prepare(
-    `SELECT r.id, r.summary, r.fields, r.data, r.revert_of, r.created_at, r.user_id, COALESCE(u.name, u.github_login) AS who
+    `SELECT r.id, r.summary, r.fields, r.data, r.revert_of, r.created_at, r.user_id, COALESCE(u.name, u.username, u.github_login) AS who
      FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ? ORDER BY r.id DESC LIMIT 101`
   ).bind(a.id).all();
   const total = await env.DB.prepare('SELECT COUNT(*) n FROM revisions WHERE app_id = ?').bind(a.id).first('n');
@@ -1360,7 +1603,7 @@ async function refreshPictures(env, user, slug) {
 
 async function addComment(req, env, user, slug) {
   needUser(user);
-  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  if (!user.username) fail(400, 'Pick a username first.');
   const a = await env.DB.prepare('SELECT id FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
   if (!a) fail(404, 'Not found.');
   await spamBrake(env, user, 'comment');
@@ -1417,7 +1660,7 @@ async function oembed(provider, url) {
 
 async function addVideo(req, env, user, slug) {
   needUser(user);
-  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  if (!user.username) fail(400, 'Pick a username first.');
   const a = await env.DB.prepare('SELECT * FROM apps WHERE slug = ? AND hidden = 0').bind(slug).first();
   if (!a) fail(404, 'Not found.');
   if (a.locked && !lockFree(user, a)) fail(403, LOCKED);
@@ -1452,7 +1695,7 @@ async function addVideo(req, env, user, slug) {
 // The builder's pinned video is builder-only.
 async function deleteVideo(env, user, id) {
   needUser(user);
-  if (!user.name && !user.github_login) fail(400, 'Pick a name first.');
+  if (!user.username) fail(400, 'Pick a username first.');
   const v = await env.DB.prepare('SELECT * FROM videos WHERE id = ? AND hidden = 0').bind(id).first();
   if (!v) fail(404, 'Not found.');
   const a = await env.DB.prepare('SELECT * FROM apps WHERE id = ?').bind(v.app_id).first();
@@ -1539,7 +1782,7 @@ async function reportAlert(env, user, type, id, reason) {
       const appName = clean(app && app.name, 60) || 'an app';
       msg = { to: env.ALERT_EMAIL, from, subject: `DJ AppShare report: ${appName} (${reason})`,
         text: [`App: ${appName}${app ? ` (${env.SITE_URL}/app/${app.slug})` : ''}`, `Reported: ${what}`, `Reason: ${reason}`,
-          `By: ${clean(user.name || user.github_login, 60) || 'someone'}`, '', `Review it: ${admin}`].join('\n') };
+          `By: ${clean(publicName(user), 60) || 'someone'}`, '', `Review it: ${admin}`].join('\n') };
     }
     await Promise.race([env.EMAIL.send(msg), new Promise((_, no) => setTimeout(() => no(new Error('send timed out')), 5000))]);
   } catch (e) {
@@ -1634,7 +1877,7 @@ async function adminQueue(env, user) {
     env.DB.prepare(`SELECT X.id, X.slug, X.name, X.hidden, X.locked, X.link_status, ${R('app')} FROM apps X
       WHERE X.hidden != 2 AND (X.hidden = 1 OR X.link_status = 'dead' OR X.id IN (SELECT target_id FROM reports WHERE target_type = 'app'))
       ORDER BY reported_at DESC NULLS LAST, X.updated_at DESC LIMIT 200`),
-    env.DB.prepare(`SELECT X.id, X.body, X.hidden, X.created_at, a.slug, a.name AS app_name, COALESCE(u.name, u.github_login) AS who, X.user_id, ${R('comment')}
+    env.DB.prepare(`SELECT X.id, X.body, X.hidden, X.created_at, a.slug, a.name AS app_name, COALESCE(u.name, u.username, u.github_login) AS who, X.user_id, ${R('comment')}
       FROM comments X JOIN apps a ON a.id = X.app_id LEFT JOIN users u ON u.id = X.user_id
       WHERE X.hidden != 2 AND (X.hidden = 1 OR X.id IN (SELECT target_id FROM reports WHERE target_type = 'comment')) ORDER BY reported_at DESC LIMIT 200`),
     env.DB.prepare(`SELECT X.id, X.url, X.title, X.provider, X.hidden, a.slug, a.name AS app_name, ${R('video')}
@@ -1648,7 +1891,7 @@ async function adminApps(env, user, url) {
   needMod(user);
   const q = clean(url.searchParams.get('q'), 60);
   const { results } = await env.DB.prepare(`SELECT a.id, a.slug, a.name, a.hidden, a.locked, a.link_status, a.votes, a.comment_count, a.created_at, a.updated_at,
-      a.claimed_by IS NOT NULL AS claimed, COALESCE(u.name, u.github_login) AS started_by,
+      a.claimed_by IS NOT NULL AS claimed, COALESCE(u.name, u.username, u.github_login) AS started_by,
       (SELECT COUNT(*) FROM reports r WHERE r.target_type = 'app' AND r.target_id = a.id) AS reports,
       (SELECT COUNT(*) FROM revisions r WHERE r.app_id = a.id) AS revisions
     FROM apps a LEFT JOIN users u ON u.id = a.shared_by
@@ -1661,27 +1904,27 @@ async function adminUsers(env, user, url) {
   needMod(user);
   const q = clean(url.searchParams.get('q'), 60);
   const emailSearch = user.admin ? `OR u.email LIKE ?2 ESCAPE '\\'` : '';
-  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
-      u.photo, u.photo_locked, u.heading, u.bio, u.social_url, u.site_url,
+  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.username, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
+      u.photo, u.photo_locked, u.avatar_url, u.google_pic, u.gravatar, u.heading, u.bio, u.social_url, u.site_url,
       (SELECT COUNT(*) FROM uploads up WHERE up.user_id = u.id AND up.key GLOB 'cleared/*') AS kept,
       (SELECT COUNT(*) FROM revisions r WHERE r.user_id = u.id) AS edits,
       (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id) AS comments,
       (SELECT COUNT(*) FROM apps a WHERE a.shared_by = u.id) AS started,
       (SELECT COUNT(*) FROM reports r WHERE r.target_type = 'comment' AND r.target_id IN (SELECT id FROM comments WHERE user_id = u.id)) AS reported
-    FROM users u WHERE (?1 = '' OR u.name LIKE ?2 ESCAPE '\\' OR u.github_login LIKE ?2 ESCAPE '\\' ${emailSearch})
+    FROM users u WHERE u.merged_into IS NULL AND (?1 = '' OR u.name LIKE ?2 ESCAPE '\\' OR u.username LIKE ?2 ESCAPE '\\' OR u.github_login LIKE ?2 ESCAPE '\\' ${emailSearch})
     ORDER BY u.created_at DESC LIMIT 300`).bind(q, likeArg(q)).all();
   return json({ users: results.map(r => userRow(r, env, user)) });
 }
 const userRow = (r, env, viewer) => ({
-  id: r.id, name: r.name || r.github_login || 'no name yet', github_login: r.github_login || null,
+  id: r.id, name: r.name || r.username || r.github_login || 'no name yet', username: r.username || null, github_login: r.github_login || null,
   email: viewer.admin ? (r.email || null) : null, role: roleOf(r, env), banned: !!r.banned_at, banned_at: r.banned_at, banned_reason: r.banned_reason || '',
   created_at: r.created_at, edits: r.edits, comments: r.comments, started: r.started, reported: r.reported, me: r.id === viewer.id,
-  photo: photoOf(r), photo_locked: !!r.photo_locked, photo_kept: !!r.kept, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
+  photo: photoOf(r), auto_photo: autoPic({ ...r, photo_locked: 0 }), photo_locked: !!r.photo_locked, photo_kept: !!r.kept, profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
 });
 
 async function adminMods(env, user) {
   needMod(user);
-  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
+  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.username, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
       0 AS edits, 0 AS comments, 0 AS started, 0 AS reported,
       (SELECT COUNT(*) FROM mod_log l WHERE l.actor_id = u.id) AS actions, (SELECT MAX(created_at) FROM mod_log l WHERE l.actor_id = u.id) AS last_action
     FROM users u WHERE u.role IN ('admin', 'moderator') OR u.is_admin = 1 ORDER BY u.role = 'admin' DESC, u.created_at ASC`).all();
@@ -1691,7 +1934,7 @@ async function adminMods(env, user) {
 async function adminEdits(env, user) {
   needMod(user);
   const { results } = await env.DB.prepare(`SELECT r.id, r.summary, r.fields, r.revert_of, r.created_at, r.user_id, a.slug, a.name AS app_name, a.locked,
-      COALESCE(u.name, u.github_login) AS who, u.banned_at, u.created_at AS user_created
+      COALESCE(u.name, u.username, u.github_login) AS who, u.banned_at, u.created_at AS user_created
     FROM revisions r JOIN apps a ON a.id = r.app_id LEFT JOIN users u ON u.id = r.user_id
     WHERE a.hidden != 2 ORDER BY r.id DESC LIMIT 100`).all();
   return json({ edits: results.map(r => ({ ...r, fields: arr(r.fields), banned: !!r.banned_at, new_account: now() - (r.user_created || 0) < 7 * DAY })) });
@@ -1699,7 +1942,7 @@ async function adminEdits(env, user) {
 
 async function adminLog(env, user) {
   needMod(user);
-  const { results } = await env.DB.prepare(`SELECT l.id, l.action, l.target_type, l.target_id, l.detail, l.created_at, COALESCE(u.name, u.github_login) AS who
+  const { results } = await env.DB.prepare(`SELECT l.id, l.action, l.target_type, l.target_id, l.detail, l.created_at, COALESCE(u.name, u.username, u.github_login) AS who
     FROM mod_log l LEFT JOIN users u ON u.id = l.actor_id ORDER BY l.id DESC LIMIT 200`).all();
   return json({ log: results });
 }
@@ -1748,7 +1991,8 @@ async function adminUser(req, env, user) {
   const t = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
   if (!t) fail(404, 'Not found.');
   if (t.id === user.id) fail(400, 'You can\'t do that to yourself.');
-  const role = roleOf(t, env), name = t.name || t.github_login || `user ${t.id}`, reason = clean(b.reason, 160);
+  if (t.merged_into) fail(409, 'That account was merged into another one.');
+  const role = roleOf(t, env), name = nameOf(t) || `user ${t.id}`, reason = clean(b.reason, 160);
   if (role === 'admin') fail(403, 'Nobody can change the admin.');
   const stmts = [];
   let more = false;
@@ -1770,9 +2014,10 @@ async function adminUser(req, env, user) {
       stmts.push(env.DB.prepare('UPDATE users SET photo = NULL, photo_locked = 1, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), id, cur ? cur.photo ?? null : null));
       if (keys.length) stmts.push(env.DB.prepare(`DELETE FROM uploads WHERE user_id = ? AND key IN (${keys.map(() => '?').join(',')})`).bind(id, ...keys));
     } else if (action === 'clear_photo') {   // also locks new uploads until a moderator allows them again (anti-bot)
-      if (!photoOf(t)) fail(409, 'No photo to clear.');
+      // an auto photo (Google, GitHub, Gravatar) can be bad too: clearing locks, which hides it as well (Danny 12/19)
+      if (!photoOf(t) && !(autoPic(t) && !t.photo_locked)) fail(409, 'No photo to clear.');
       // only the photo the moderator saw: if they uploaded a new one meanwhile, stop (the new one would be missed)
-      const r = await env.DB.prepare('UPDATE users SET photo = NULL, photo_locked = 1, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), id, t.photo).run();
+      const r = await env.DB.prepare('UPDATE users SET photo = NULL, photo_locked = 1, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), id, t.photo ?? null).run();
       if (!r.meta.changes) fail(409, 'Their photo just changed. Reload and look again.');
     } else if (action === 'allow_photo') {
       if (!t.photo_locked) fail(409, 'They can already add a photo.');
@@ -1962,7 +2207,7 @@ const BOARDS = ['apps', 'builders', 'contributors'];
 const BOARD_PAGE = 25;
 const periodOf = v => (v in PERIODS ? v : 'month');
 const sinceOf = period => PERIODS[period] ? { t: now() - PERIODS[period] * DAY, day: dayNo() - PERIODS[period] } : { t: -1, day: -1 };
-const nameOf = r => r.name || r.github_login || null;
+const nameOf = r => r.name || r.username || r.github_login || null;
 // only GitHub photos, only https
 const avatarOf = u => { try { const x = new URL(u || ''); return x.protocol === 'https:' && x.hostname.endsWith('.githubusercontent.com') ? x.href : null; } catch { return null; } };
 const sortKey = n => String(n || '').replace(/^dj\s+/i, '').toLowerCase();
@@ -1972,7 +2217,7 @@ function ranked(rows) { // rows already sorted by score desc, name A–Z
   return rows;
 }
 const SOMEONE = 'someone';
-const anon = r => r.hide ? { ...r, id: null, name: SOMEONE, avatar: null, hide: undefined } : { ...r, hide: undefined };
+const anon = r => r.hide ? { ...r, id: null, username: null, name: SOMEONE, avatar: null, hide: undefined } : { ...r, hide: undefined };
 // votes that count on the boards: not from banned accounts
 const BOARD_VOTES = `SELECT v.app_id, COUNT(*) AS n FROM votes v JOIN users vu ON vu.id = v.user_id AND vu.banned_at IS NULL WHERE v.created_at > ?1 GROUP BY v.app_id`;
 const byScore = (a, b) => b.score - a.score || sortKey(a.name).localeCompare(sortKey(b.name));
@@ -1990,13 +2235,15 @@ async function scoreApps(env, period, by) {
   const { results } = await env.DB.prepare(
     `SELECT a.slug, a.name, a.tagline, a.status, a.shots, a.builder_name, a.claimed_by, a.source, a.downloads, a.stars, s.n,
             CASE WHEN u.id IS NOT NULL AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND IFNULL(u.hide_people, 0) = 0 THEN a.claimed_by END AS builder_id,
-            CASE WHEN IFNULL(u.hide_people, 0) = 0 THEN COALESCE(u.name, u.github_login) END AS claimer,
+            CASE WHEN IFNULL(u.hide_people, 0) = 0 THEN COALESCE(u.name, u.username, u.github_login) END AS claimer,
+            CASE WHEN IFNULL(u.hide_people, 0) = 0 THEN u.username END AS claimer_username,
             CASE WHEN u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND u.hide_people = 1 THEN 1 ELSE 0 END AS claimer_hidden
      FROM (${sub}) s JOIN apps a ON a.id = s.app_id LEFT JOIN users u ON u.id = a.claimed_by
      WHERE a.hidden = 0 AND s.n > 0`).bind(by === 'clicks' ? s.day : s.t).all();
   return ranked(results.map(a => ({
     slug: a.slug, name: a.name, tagline: a.tagline, status: appStatus(a.status), shot: arr(a.shots)[0] || null,
-    builder: a.builder_name || (a.builder_id ? a.claimer : (a.claimer_hidden ? SOMEONE : null)), builder_id: a.builder_id || null, score: a.n,
+    builder: a.builder_name || (a.builder_id ? a.claimer : (a.claimer_hidden ? SOMEONE : null)), builder_id: a.builder_id || null,
+    builder_username: a.builder_id ? a.claimer_username || null : null, score: a.n,
     source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null,
   })).sort(byScore));
 }
@@ -2006,12 +2253,12 @@ async function scoreBuilders(env, period) {
   const { results } = await env.DB.prepare(
     `WITH v AS (${BOARD_VOTES}),
           c AS (SELECT app_id, SUM(n) AS n FROM clicks WHERE kind = 'out' AND day > ?2 GROUP BY app_id)
-     SELECT u.id, u.name, u.github_login, u.avatar_url, u.photo, IFNULL(u.hide_people, 0) AS hide, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
+     SELECT ${WHO_COLS}, IFNULL(u.hide_people, 0) AS hide, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
      FROM apps a JOIN users u ON u.id = a.claimed_by LEFT JOIN v ON v.app_id = a.id LEFT JOIN c ON c.app_id = a.id
      WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed'`).bind(s.t, s.day).all();
   const m = new Map();
   for (const r of results) {
-    const b = m.get(r.id) || { id: r.id, name: nameOf(r), avatar: picOf(r) || avatarOf(r.builder_avatar), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
+    const b = m.get(r.id) || { id: r.id, username: r.username || null, name: nameOf(r), avatar: picOf(r) || (r.photo_locked ? null : avatarOf(r.builder_avatar)), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
     b.apps.push({ name: r.app, n: r.votes + r.clicks }); b.votes += r.votes; b.clicks += r.clicks;
     m.set(r.id, b);
   }
@@ -2029,10 +2276,10 @@ async function contribCounts(env, t, uid = null) {
                  WHERE r.created_at > ?1 AND ${COUNTED_EDIT} GROUP BY r.user_id),
           wk AS (SELECT v.added_by AS uid, COUNT(*) AS n FROM videos v JOIN apps a ON a.id = v.app_id AND a.hidden = 0
                  WHERE v.hidden = 0 AND v.created_at > ?1 GROUP BY v.added_by)
-     SELECT u.id, u.name, u.github_login, u.avatar_url, u.photo, IFNULL(u.hide_people, 0) AS hide, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
+     SELECT ${WHO_COLS}, IFNULL(u.hide_people, 0) AS hide, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
      FROM users u LEFT JOIN ad ON ad.uid = u.id LEFT JOIN ed ON ed.uid = u.id LEFT JOIN wk ON wk.uid = u.id
      WHERE u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND (ad.n > 0 OR ed.n > 0 OR wk.n > 0) AND (?2 IS NULL OR u.id = ?2)`).bind(t, uid).all();
-  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, name: nameOf(r), avatar: picOf(r), hide: !!r.hide, added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
+  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, username: r.username || null, name: nameOf(r), avatar: picOf(r), hide: !!r.hide, added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
 }
 async function scoreContributors(env, period) {
   const rows = (await contribCounts(env, sinceOf(period).t)).map(({ pages, ...c }) => anon({ ...c, score: c.added + c.edits + c.walks }));
@@ -2077,7 +2324,7 @@ async function leaderboardFull(req, env, url, board) {
 // People: everyone with a public action (shared an app, a counted edit, a walkthrough, or a claimed app). A–Z, no ranks.
 async function claimedApps(env) {
   const { results } = await env.DB.prepare(
-    `SELECT a.claimed_by AS uid, a.name, a.builder_avatar FROM apps a JOIN users u ON u.id = a.claimed_by
+    `SELECT a.claimed_by AS uid, a.name, CASE WHEN IFNULL(u.photo_locked, 0) = 0 THEN a.builder_avatar END AS builder_avatar FROM apps a JOIN users u ON u.id = a.claimed_by
      WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND IFNULL(u.hide_people, 0) = 0 ORDER BY a.votes DESC, a.name ASC`).all();
   const m = new Map();
   for (const r of results) { const x = m.get(r.uid) || { apps: [], avatar: avatarOf(r.builder_avatar) }; x.apps.push(r.name); m.set(r.uid, x); }
@@ -2088,8 +2335,8 @@ async function people(env) {
   const m = new Map(counts.filter(c => !c.hide).map(({ hide, ...c }) => [c.id, { ...c, built: [] }]));
   const missing = [...built.keys()].filter(id => !m.has(id));
   if (missing.length) {
-    const { results } = await env.DB.prepare(`SELECT id, name, github_login, avatar_url, photo FROM users WHERE banned_at IS NULL AND IFNULL(role, '') != 'seed' AND IFNULL(hide_people, 0) = 0 AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
-    for (const u of results) if (nameOf(u)) m.set(u.id, { id: u.id, name: nameOf(u), avatar: picOf(u), added: 0, edits: 0, pages: 0, walks: 0, built: [] });
+    const { results } = await env.DB.prepare(`SELECT ${WHO_COLS} FROM users u WHERE u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND IFNULL(u.hide_people, 0) = 0 AND u.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
+    for (const u of results) if (nameOf(u)) m.set(u.id, { id: u.id, username: u.username || null, name: nameOf(u), avatar: picOf(u), added: 0, edits: 0, pages: 0, walks: 0, built: [] });
   }
   for (const [id, b] of built) { const p = m.get(id); if (p) { p.built = b.apps; p.avatar = p.avatar || b.avatar; } }
   const list = [...m.values()].sort((a, b) => sortKey(a.name).localeCompare(sortKey(b.name)) || a.id - b.id);
@@ -2099,14 +2346,15 @@ async function people(env) {
 // One person. Banned, unknown, or nothing public = 404 (no account lookups through this page).
 const PUBLIC_LINK_KINDS = ['site', 'github', 'instagram'];
 async function personData(env, id) {
-  const u = await env.DB.prepare('SELECT id, name, github_login, avatar_url, photo, heading, bio, social_url, site_url, banned_at, role, hide_people, created_at FROM users WHERE id = ?').bind(id).first();
-  if (!u || u.banned_at || u.role === 'seed' || u.hide_people || !nameOf(u)) return null;   // the DJ AppShare seed account isn't a person; hidden by choice = 404 too
+  const u = await env.DB.prepare(`SELECT ${WHO_COLS}, u.heading, u.bio, u.social_url, u.site_url, u.banned_at, u.role, u.hide_people, u.merged_into, u.created_at FROM users u WHERE u.id = ?`).bind(id).first();
+  if (!u || u.banned_at || u.role === 'seed' || u.hide_people || u.merged_into || !nameOf(u)) return null;   // the DJ AppShare seed account isn't a person; hidden by choice = 404 too
   const all = (await contribCounts(env, -1, u.id))[0] || { added: 0, edits: 0, walks: 0 };
   const APPCOLS = 'a.id, a.slug, a.name, a.tagline, a.status, a.category, a.shots, a.votes, a.source, a.downloads, a.stars, a.repo, a.website_url, a.download_url, a.builder_name, a.builder_line, a.builder_links, a.builder_avatar, a.claimed_by, a.created_at';
   const { results: builtRows } = await env.DB.prepare(`SELECT ${APPCOLS} FROM apps a WHERE a.claimed_by = ? AND a.hidden = 0 ORDER BY a.votes DESC, a.name ASC`).bind(u.id).all();
   const { results: addedRows } = await env.DB.prepare(
     `SELECT ${APPCOLS}, CASE WHEN cu.id IS NOT NULL AND cu.banned_at IS NULL AND IFNULL(cu.role, '') != 'seed' AND IFNULL(cu.hide_people, 0) = 0 THEN a.claimed_by END AS builder_id,
-            CASE WHEN IFNULL(cu.hide_people, 0) = 0 THEN COALESCE(cu.name, cu.github_login) END AS claimer
+            CASE WHEN IFNULL(cu.hide_people, 0) = 0 THEN COALESCE(cu.name, cu.username, cu.github_login) END AS claimer,
+            CASE WHEN IFNULL(cu.hide_people, 0) = 0 THEN cu.username END AS claimer_username
      FROM apps a LEFT JOIN users cu ON cu.id = a.claimed_by WHERE a.shared_by = ? AND a.hidden = 0 ORDER BY a.created_at DESC LIMIT 50`).bind(u.id).all();
   const hasProfile = !!(photoOf(u) || u.heading || u.bio);   // someone who filled in their profile has a page too
   if (!builtRows.length && !all.added && !all.edits && !all.walks && !hasProfile) return null;
@@ -2130,11 +2378,11 @@ async function personData(env, id) {
     source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null });
   const builtSlugs = new Set(builtRows.map(a => a.slug));
   return {
-    id: u.id, name: nameOf(u), avatar: picOf(u) || (first && avatarOf(first.builder_avatar)), github_login: u.github_login || null,
+    id: u.id, username: u.username || null, name: nameOf(u), real_name: u.name || null, avatar: picOf(u) || (first && !u.photo_locked && avatarOf(first.builder_avatar)) || null, github_login: u.github_login || null,
     line: prof.heading || (first ? first.builder_line || null : null), bio: prof.bio || null, links, since: u.created_at,
     counts: { built: builtRows.length, added: all.added, edits: all.edits, walks: all.walks },
     built: builtRows.map(a => ({ ...card(a), out: outLink(a) })),
-    added: addedRows.filter(a => !builtSlugs.has(a.slug)).map(a => ({ ...card(a), builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, added_at: a.created_at })),
+    added: addedRows.filter(a => !builtSlugs.has(a.slug)).map(a => ({ ...card(a), builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, builder_username: a.builder_id ? a.claimer_username || null : null, added_at: a.created_at })),
     recent,
     // an empty page (no own photo, no heading or description, no apps built or added) stays out of search engines
     ...(!hasProfile && !builtRows.length && !addedRows.length ? { noindex: true } : {}),
@@ -2158,9 +2406,24 @@ async function shell(req, env, path, title, status = 200, share = {}) {
 const notFound = (req, env) => shell(req, env, '/404', 'Not found — DJ AppShare', 404, { path: null });
 const BOARD_TITLE = { apps: 'Top apps', builders: 'Top builders', contributors: 'Top contributors' };
 const BOARD_DESC = { apps: 'The DJ apps people like most on DJ AppShare.', builders: 'The DJs who build the most-liked apps on DJ AppShare.', contributors: 'The people who add apps and keep the DJ AppShare wiki going.' };
-async function personPage(req, env, id) {
-  const d = await personData(env, id);
+// The address of a person page is /people/<username> (Danny 12/19). Old links all 301 there: /people/<id>, /u/<id>,
+// an old username (after a rename), other upper/lower case, and the id of an account that was merged into this one.
+// No username yet (an old account that never picked one): /people/<id> stays its address.
+// Hidden, banned, seed or unknown = the same 404 every way (no account lookups through these pages).
+const personPath = d => `/people/${d.username || d.id}`;
+async function personRoute(req, env, key) {
+  const pick = 'SELECT id, merged_into FROM users';
+  let row = /^[0-9]{1,10}$/.test(key) ? await env.DB.prepare(`${pick} WHERE id = ?`).bind(Number(key)).first()
+    : (await env.DB.prepare(`${pick} WHERE username = ? COLLATE NOCASE`).bind(key).first())
+      || await env.DB.prepare('SELECT u.id, u.merged_into FROM old_usernames x JOIN users u ON u.id = x.user_id WHERE x.username = ? COLLATE NOCASE').bind(key).first();
+  if (row && row.merged_into) row = await env.DB.prepare(`${pick} WHERE id = ?`).bind(row.merged_into).first();   // one hop only
+  const d = row && !row.merged_into ? await personData(env, row.id) : null;
   if (!d) return notFound(req, env);
+  const canon = personPath(d);
+  if (new URL(req.url).pathname !== canon) return new Response(null, { status: 301, headers: { location: canon, 'cache-control': 'no-store' } });
+  return personPage(req, env, d);
+}
+async function personPage(req, env, d) {
   const payload = JSON.stringify({ person: d }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const tpl = await env.ASSETS.fetch(new Request(new URL('/person-page', req.url)));
   const title = `${d.name} — DJ AppShare`, img = shareImg(env, d.avatar);
@@ -2169,7 +2432,7 @@ async function personPage(req, env, id) {
     .on('script#data', { element(e) { e.setInnerContent(payload, { html: true }); } })
     .on('head', { element(e) { if (d.noindex) e.append('<meta name="robots" content="noindex">', { html: true }); } })
     .transform(tpl), env, { title, desc: /[A-Za-z0-9]/.test(d.line || '') ? `${d.line.replace(/[\s.!?]+$/, '')}. ${d.name} on DJ AppShare: apps built, apps added and wiki edits.` : `${d.name} on DJ AppShare: apps built, apps added and wiki edits.`,
-    path: `/people/${d.id}`, type: 'profile', img, imgAlt: `${d.name}'s photo`, small: true });
+    path: personPath(d), type: 'profile', img, imgAlt: `${d.name}'s photo`, small: true });
   const h = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
   if (d.noindex) h['x-robots-tag'] = 'noindex';
   return new Response(res.body, { status: 200, headers: h });
@@ -2287,7 +2550,7 @@ function sameOrigin(req, env) {
   return o === new URL(req.url).origin || o === env.SITE_URL;
 }
 
-async function route(req, env) {
+async function route(req, env, ctx) {
   const url = new URL(req.url);
   const p = url.pathname;
   const m = req.method;
@@ -2315,7 +2578,7 @@ async function route(req, env) {
       { desc: BOARD_DESC[lm[1]], path: `/leaderboard/${lm[1]}` });
     if (p === '/people' || p === '/people/') return shell(req, env, '/people-page', 'People — DJ AppShare', 200,
       { desc: 'Everyone who has built an app, added one, or fixed a page on DJ AppShare. A to Z, no ranks.', path: '/people' });
-    if ((lm = p.match(/^\/(?:people|u)\/(\d{1,10})\/?$/))) return personPage(req, env, Number(lm[1]));
+    if ((lm = p.match(/^\/(?:people|u)\/([A-Za-z0-9_-]{1,30})\/?$/))) return personRoute(req, env, lm[1]);
     if (p === '/api/leaderboard') return leaderboard(req, env, url);
     if ((lm = p.match(/^\/api\/leaderboard\/(apps|builders|contributors)$/))) return leaderboardFull(req, env, url, lm[1]);
     if (p === '/api/people') return cachedJson(req, env, '/api/people', () => people(env));
@@ -2353,9 +2616,11 @@ async function route(req, env) {
   if (p === '/api/me/photo' && m === 'POST') return savePhoto(req, env, user);
   if (p === '/api/me/photo/remove' && m === 'POST') return removePhoto(env, user);
   if (p === '/api/auth/email' && m === 'POST') return emailSignIn(req, env);
-  if (p === '/api/auth/verify' && m === 'POST') return verifyPost(req, env);
+  if (p === '/api/auth/verify' && m === 'POST') return verifyPost(req, env, ctx);
   if (p === '/api/auth/github' && m === 'GET') return githubStart(req, env);
   if (p === '/api/auth/github/callback' && m === 'GET') return githubCallback(req, env);
+  if (p === '/api/auth/google' && m === 'GET') return googleStart(req, env);
+  if ((p === '/api/auth/google/callback/' || p === '/api/auth/google/callback') && m === 'GET') return googleCallback(req, env, ctx);
   if (p === '/api/auth/logout' && m === 'POST') return logout(req, env);
 
   if (p === '/api/github' && m === 'GET') {
@@ -2422,10 +2687,10 @@ async function staticAsset(req, env) {
 const PAGE_CSP = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     let res;
     try {
-      res = await route(req, env);
+      res = await route(req, env, ctx);
     } catch (e) {
       if (e instanceof HttpError) res = err(e.status, e.message);
       else { console.error(e && e.stack || e); res = err(500, 'Something broke. Try again.'); }
@@ -2445,8 +2710,8 @@ export default {
     return res;
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env), sweepPictures(env), sweepClearedPhotos(env)]).then(rs => rs.forEach((r, i) => {
-      if (r.status === 'rejected') console.error(['upkeep', 'refreshStats', 'sweepPictures', 'sweepClearedPhotos'][i] + ' failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
+    ctx.waitUntil(Promise.allSettled([upkeep(env), refreshStats(env), sweepPictures(env), sweepClearedPhotos(env), sweepGravatars(env)]).then(rs => rs.forEach((r, i) => {
+      if (r.status === 'rejected') console.error(['upkeep', 'refreshStats', 'sweepPictures', 'sweepClearedPhotos', 'sweepGravatars'][i] + ' failed:', r.reason && (r.reason.stack || r.reason.message || r.reason));
     })));
   },
 };

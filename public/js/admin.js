@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219rc';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219r2';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -115,15 +115,19 @@ const VIEWS = {
 function profileLine(u) {
   const p = u.profile || {};
   const bits = [p.heading && `<b>${esc(p.heading)}</b>`, p.bio && esc(p.bio), p.social && esc(p.social.url), p.site && esc(p.site)].filter(Boolean);
-  if (!u.photo && !bits.length) return '';
-  return `${u.photo ? `<img class="aphoto" src="${esc(u.photo)}" alt="" width="28" height="28" loading="lazy"> ` : ''}Profile: ${bits.join(' · ') || '(photo only)'}`;
+  // their own upload, else the auto photo (Google, GitHub, Gravatar) the site would show; a locked one is marked hidden
+  const ap = !u.photo && u.auto_photo ? u.auto_photo : null, src = u.photo || (ap && ap.url);
+  if (!src && !bits.length && !u.username) return '';
+  const pic = src ? `<img class="aphoto" src="${esc(src)}" alt="" width="28" height="28" loading="lazy" referrerpolicy="no-referrer"> ` : '';
+  const from = ap ? ` (${esc(ap.from)} photo${u.photo_locked ? ', hidden by the lock' : ''})` : '';
+  return `${pic}${u.username ? `@${esc(u.username)} · ` : ''}Profile: ${bits.join(' · ') || (src ? '(photo only)' : '(empty)')}${from}`;
 }
 function userActs(u) {
   if (u.me || u.role === 'admin') return '';
   let h = '';
   if (u.role === 'user' || me.admin) h += u.banned ? btn('Unban', { u: u.id, ua: 'unban', name: u.name }) : btn('Ban', { u: u.id, ua: 'ban', name: u.name }, 'warnbtn');
   if (u.role === 'user' || me.admin) {
-    if (u.photo) h += btn('Clear photo', { u: u.id, ua: 'clear_photo', name: u.name });
+    if (u.photo || (u.auto_photo && !u.photo_locked)) h += btn('Clear photo', { u: u.id, ua: 'clear_photo', name: u.name });
     if (u.photo || u.photo_kept) h += btn('Delete now', { u: u.id, ua: 'delete_photo', name: u.name }, 'warnbtn');
     if (u.photo_locked) h += btn('Allow a new photo', { u: u.id, ua: 'allow_photo', name: u.name });
     const p = u.profile || {};

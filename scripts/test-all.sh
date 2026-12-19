@@ -4,20 +4,21 @@
 #   bash scripts/test-all.sh            (from anywhere; uses this checkout)
 # For each suite: start `wrangler dev` on a free port with an empty database in a temp folder, load
 # schema + seed through the dev-only test hook (locked with a random key made fresh for this run), run
-# the suite, stop the server. GitHub calls go to a fake GitHub on 127.0.0.1 (scripts/fake-github.mjs).
+# the suite, stop the server. GitHub calls go to a fake GitHub on 127.0.0.1 (scripts/fake-github.mjs); Google sign-in
+# tokens and Gravatar go to a fake Google on 127.0.0.1 (scripts/fake-google.mjs).
 # Results: .test-results/<suite>.out (may hold local sign-in links: keep them local).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
+SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 60;; profile) echo 68;; photorules) echo 67;; share) echo 41;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 134;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
 free_port() { python3 -c "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1]);s.close()"; }
-DEV=""; GH=""; STATE=""
+DEV=""; GH=""; GG=""; STATE=""
 stop_dev() {
   if [ -n "$DEV" ]; then
     kill -- -"$DEV" 2>/dev/null || kill "$DEV" 2>/dev/null
@@ -26,8 +27,8 @@ stop_dev() {
   fi
   if [ -n "$STATE" ] && [ -d "$STATE" ]; then rm -rf "$STATE"; fi; STATE=""
 }
-cleanup() { stop_dev; if [ -n "$GH" ]; then kill "$GH" 2>/dev/null; GH=""; fi
-  rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar /tmp/djas-phr-*.jar /tmp/djas-shr-*.jar; }
+cleanup() { stop_dev; if [ -n "$GH" ]; then kill "$GH" 2>/dev/null; GH=""; fi; if [ -n "$GG" ]; then kill "$GG" 2>/dev/null; GG=""; fi
+  rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar /tmp/djas-phr-*.jar /tmp/djas-shr-*.jar /tmp/djas-r2-*.jar; }
 trap cleanup EXIT
 trap 'echo; echo "Stopped."; exit 130' INT TERM
 set -m   # background jobs get their own process group, so stopping wrangler also stops its workerd
@@ -52,6 +53,11 @@ GHP=$(free_port); node "$ROOT/scripts/fake-github.mjs" "$GHP" > "$OUTD/fake-gith
 for i in $(seq 1 20); do curl -s -m 2 -o /dev/null "http://127.0.0.1:$GHP/users/h5bp" && break; sleep 0.25; done
 curl -s -m 2 -o /dev/null "http://127.0.0.1:$GHP/users/h5bp" || { echo "FAILED: fake GitHub didn't start"; exit 1; }
 echo "  ok  fake GitHub on $GHP"
+GGP=$(free_port); node "$ROOT/scripts/fake-google.mjs" "$GGP" > "$OUTD/fake-google.log" 2>&1 & GG=$!
+for i in $(seq 1 20); do curl -s -m 2 -o /dev/null "http://127.0.0.1:$GGP/__hits/x" && break; sleep 0.25; done
+curl -s -m 2 -o /dev/null "http://127.0.0.1:$GGP/__hits/x" || { echo "FAILED: fake Google didn't start"; exit 1; }
+echo "  ok  fake Google + Gravatar on $GGP"
+GOOGLE_VARS=(--var "GOOGLE_API:http://127.0.0.1:$GGP" --var "GRAVATAR_API:http://127.0.0.1:$GGP" --var GOOGLE_CLIENT_ID:test-client.apps.googleusercontent.com --var GOOGLE_CLIENT_SECRET:fake-secret)
 
 TOTAL_FAIL=0; SUMMARY=()
 step=1
@@ -59,13 +65,13 @@ for s in "${SUITES[@]}"; do
   step=$((step + 1))
   echo "Step $step of $N: $s tests (fresh database)"
   if ! start_dev "$OUTD/$s.server.log" --var "DEV_SQL:$DEV_SQL_KEY" --var DEV_LINKS:1 --var ADMIN_EMAILS:boss@example.com \
-       --var CLICK_SALT:devsalt --var "GITHUB_API:http://127.0.0.1:$GHP"; then
+       --var CLICK_SALT:devsalt --var "GITHUB_API:http://127.0.0.1:$GHP" "${GOOGLE_VARS[@]}"; then
     echo "  FAILED: dev server didn't start (see .test-results/$s.server.log)"; tail -5 "$OUTD/$s.server.log"; stop_dev
     TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: server didn't start"); continue; fi
   if ! node "$ROOT/scripts/dev-sql.mjs" "$B" "$ROOT/schema.sql" "$ROOT/seed/seed.sql" "$ROOT/seed/migrate-002.sql" "$ROOT/seed/status-beta.sql"; then
     echo "  FAILED: seeding"; stop_dev; TOTAL_FAIL=$((TOTAL_FAIL+1)); SUMMARY+=("$s: seeding failed"); continue; fi
   script=$s; arg=(); case $s in launch-*) script=launch; arg=("${s#launch-}");; esac
-  CLICK_SALT=devsalt STATE_DIR="$STATE" bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
+  CLICK_SALT=devsalt STATE_DIR="$STATE" FAKE_GOOGLE="http://127.0.0.1:$GGP" ROOT="$ROOT" bash "$ROOT/scripts/$script-test.sh" "$B" ${arg[@]+"${arg[@]}"} > "$OUTD/$s.out" 2>&1 & SP=$!
   ( sleep "$SUITE_LIMIT"; kill -- -"$SP" 2>/dev/null && echo "FAILED: $s took over ${SUITE_LIMIT}s, stopped" >> "$OUTD/$s.out" ) & WD=$!
   wait "$SP"; kill -- -"$WD" 2>/dev/null; kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
   pass=$(grep -c '^PASS' "$OUTD/$s.out"); fail=$(grep -cE '^FAIL|^FAILED|Traceback|test setup SQL failed' "$OUTD/$s.out"); want=$(min_pass "$s")
@@ -88,6 +94,11 @@ for case in nokey live; do
   up=$?
   if [ $case = nokey ] && [ $up != 0 ]; then echo "  FAILED: safety server didn't start"; safe=0; stop_dev; continue; fi
   r=$(curl -s -m 5 -w ' HTTP%{http_code}' -H "origin: $B" -H "x-dev-sql: $DEV_SQL_KEY" -H 'content-type: application/json' -X POST "$B/api/dev/sql" -d '{"sql":"SELECT 1 AS v"}')
+  if [ $case = nokey ]; then   # this server has no Google keys: Google sign-in must stay hidden and shut (Danny 12/19)
+    g=$(curl -s -m 5 "$B/api/me"); gl=$(curl -s -m 5 -o /dev/null -w '%{http_code} %{redirect_url}' "$B/api/auth/google")
+    case "$g" in *'"google":false'*) echo "  ok  no Google keys: sign-in button hidden";; *) echo "  FAILED: Google shows without keys: $g"; safe=0;; esac
+    case "$gl" in '303 '*'signin=nogoogle'*) echo "  ok  no Google keys: /api/auth/google goes nowhere";; *) echo "  FAILED: /api/auth/google without keys: $gl"; safe=0;; esac
+  fi
   stop_dev
   case "$r" in *'"ok":true'*|*HTTP200) echo "  FAILED ($case): hook answered: $r"; safe=0;; *) echo "  ok  $case: shut (${r##* })";; esac
 done

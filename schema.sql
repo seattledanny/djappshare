@@ -19,9 +19,23 @@ CREATE TABLE IF NOT EXISTS users (
   banned_at INTEGER,
   banned_reason TEXT,
   banned_by INTEGER,
+  username TEXT,                      -- unique handle for /people/<username>; case kept, unique ignoring case (migrate-012)
+  google_sub TEXT,                    -- Google account id (Google sign-in, migrate-012)
+  google_pic TEXT,                    -- Google profile photo URL (googleusercontent.com)
+  gravatar TEXT,                      -- our copy of their Gravatar: /img/gv<hash>.<ext>, or NULL (none found)
+  gravatar_at INTEGER,                -- last Gravatar check (re-checked every 30 days)
+  merged_into INTEGER,                -- this account was merged into that one (its links 301 there; it can't sign in)
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS users_role ON users(role);
+CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google_sub);
+-- old usernames keep pointing (301) at their owner after a rename; nobody else can take them
+CREATE TABLE IF NOT EXISTS old_usernames (
+  username TEXT PRIMARY KEY COLLATE NOCASE,
+  user_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -44,6 +58,8 @@ CREATE INDEX IF NOT EXISTS login_tokens_ip ON login_tokens(ip, created_at);
 CREATE TABLE IF NOT EXISTS oauth_states (
   state TEXT PRIMARY KEY,
   next TEXT,
+  verifier TEXT,                      -- Google only: PKCE code verifier (migrate-012)
+  nonce TEXT,                         -- Google only: must come back inside the id_token
   expires_at INTEGER NOT NULL
 );
 

@@ -14,6 +14,8 @@ jar() { echo "/tmp/djas-phr-$1.jar"; }
 sqlq() { curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"; }
 sqlx() { local r; r=$(sqlq "$1"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 sqlv() { sqlq "$1" | python3 -c "import json,sys;r=json.load(sys.stdin)['results'][0];print(r[0]['v'] if r else '')"; }
+# person pages live at /people/<username> since 12/19 (/people/<id> 301s there)
+purl() { sqlv "SELECT '/people/' || COALESCE(username, id) AS v FROM users WHERE id = $1"; }
 tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }
 signin() { local J; J=$(jar $1)
   [ -s $J ] && curl -s -b $J "$B/api/me" | grep -q '"user":{' && return
@@ -95,23 +97,23 @@ v=$(sqlv "SELECT COUNT(*) AS v FROM uploads WHERE key = '${PH#/img/}' OR key = '
 echo "Step 6 of 7: empty person pages get noindex"
 APP=$(sqlv "SELECT id AS v FROM apps WHERE hidden = 0 AND slug != 'sw1tcher' ORDER BY id LIMIT 1")
 sqlx "INSERT INTO revisions (app_id, user_id, summary, fields, data, created_at) VALUES ($APP, $CAL, 'Fixed a typo', '[\"about\"]', '{}', strftime('%s','now'))"
-[ "$(code "/people/$CAL")" = 200 ] && ok "edits-only person has a page" || bad "cal page" "$(code "/people/$CAL")"
-[ "$(noidx "/people/$CAL")" = yes ] && ok "no photo, no about, no apps: noindex (meta + header)" || bad "cal noindex" "missing"
-n=$(curl -s "$B/people/$CAL" | grep -o 'name="robots"' | wc -l | tr -d ' '); [ "$n" = 1 ] && ok "one robots tag" || bad "robots count" "$n"
-curl -s "$B/people/$CAL" | python3 -c "import sys;h=sys.stdin.read();i=h.find('name=\"robots\"');sys.exit(0 if 0<i<h.find('</head>') else 1)" && ok "robots tag inside <head>" || bad "robots place" "outside head"
+[ "$(code "$(purl $CAL)")" = 200 ] && ok "edits-only person has a page" || bad "cal page" "$(code "$(purl $CAL)")"
+[ "$(noidx "$(purl $CAL)")" = yes ] && ok "no photo, no about, no apps: noindex (meta + header)" || bad "cal noindex" "missing"
+n=$(curl -s "$B$(purl $CAL)" | grep -o 'name="robots"' | wc -l | tr -d ' '); [ "$n" = 1 ] && ok "one robots tag" || bad "robots count" "$n"
+curl -s "$B$(purl $CAL)" | python3 -c "import sys;h=sys.stdin.read();i=h.find('name=\"robots\"');sys.exit(0 if 0<i<h.find('</head>') else 1)" && ok "robots tag inside <head>" || bad "robots place" "outside head"
 as prcal POST /api/me/profile '{"heading":"Producer"}' >/dev/null
-[ "$(noidx "/people/$CAL")" = no ] && ok "with a heading: indexed" || bad "heading index" "still noindex"
+[ "$(noidx "$(purl $CAL)")" = no ] && ok "with a heading: indexed" || bad "heading index" "still noindex"
 as prcal POST /api/me/profile '{"bio":"I make edits."}' >/dev/null
-[ "$(noidx "/people/$CAL")" = no ] && ok "with a description: indexed" || bad "bio index" "still noindex"
+[ "$(noidx "$(purl $CAL)")" = no ] && ok "with a description: indexed" || bad "bio index" "still noindex"
 as prcal POST /api/me/profile '{}' >/dev/null
-[ "$(noidx "/people/$CAL")" = yes ] && ok "text taken off: noindex again" || bad "back to noindex" "indexed"
+[ "$(noidx "$(purl $CAL)")" = yes ] && ok "text taken off: noindex again" || bad "back to noindex" "indexed"
 up prcal "$FX/photo-exif.jpg" >/dev/null
-[ "$(noidx "/people/$CAL")" = no ] && ok "with a photo: indexed" || bad "photo index" "still noindex"
+[ "$(noidx "$(purl $CAL)")" = no ] && ok "with a photo: indexed" || bad "photo index" "still noindex"
 as prcal POST /api/me/photo/remove '{}' >/dev/null
 sqlx "UPDATE apps SET shared_by = $CAL WHERE id = $APP"
-[ "$(noidx "/people/$CAL")" = no ] && ok "added an app: indexed" || bad "added index" "still noindex"
+[ "$(noidx "$(purl $CAL)")" = no ] && ok "added an app: indexed" || bad "added index" "still noindex"
 sqlx "UPDATE apps SET shared_by = $BEN, claimed_by = $CAL WHERE id = $APP"
-[ "$(noidx "/people/$CAL")" = no ] && ok "built an app: indexed" || bad "built index" "still noindex"
+[ "$(noidx "$(purl $CAL)")" = no ] && ok "built an app: indexed" || bad "built index" "still noindex"
 v=$(curl -s "$B/robots.txt"); echo "$v" | grep -qi sitemap && bad "sitemap" "robots.txt names a sitemap: keep empty pages out of it" || ok "no sitemap to keep them out of"
 
 echo "Step 7 of 7: Delete now (for illegal content): gone for good at once, no private copy, uploads locked"

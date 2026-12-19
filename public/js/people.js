@@ -1,6 +1,6 @@
 // People: A–Z, no ranks. Find a person, Everyone / Builders, letter jump bar. "DJ " is ignored for sorting.
-import { $, api, boot, esc, intro } from './common.js?v=20261219rc';
-import { who, personUrl, plural } from './lbrows.js?v=20261219rc';
+import { $, api, boot, esc, intro } from './common.js?v=20261219r2';
+import { who, personUrl, handle, plural } from './lbrows.js?v=20261219r2';
 
 const key = n => String(n).replace(/^dj\s+/i, '').toLowerCase();
 const letterOf = n => { const c = key(n).charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
@@ -25,7 +25,7 @@ function draw() {
     ? `<a href="#L-${L}" aria-label="Jump to ${L}">${L}</a>` : `<span aria-hidden="true">${L}</span>`).join('');
   const order = [...g.keys()].sort((a, b) => (a === '#') - (b === '#') || a.localeCompare(b));
   $('#groups').innerHTML = list.length ? order.map(L => `<div class="grp"><h2 class="letter" id="L-${L === '#' ? 'other' : L}">${L}</h2><ul class="plist">${g.get(L).map(p =>
-    `<li><a class="prow" href="${personUrl(p.id)}">${who(p)}<span><span class="nm">${esc(p.name)}</span>${p.built.length ? '<span class="role">Builder</span>' : ''}<span class="sub">${esc(subLine(p))}</span></span><span class="go" aria-hidden="true">›</span></a></li>`).join('')}</ul></div>`).join('')
+    `<li><a class="prow" href="${personUrl(p.id, p.username)}">${who(p)}<span><span class="nm">${esc(p.name)}</span>${handle(p)}${p.built.length ? '<span class="role">Builder</span>' : ''}<span class="sub">${esc(subLine(p))}</span></span><span class="go" aria-hidden="true">›</span></a></li>`).join('')}</ul></div>`).join('')
     : `<p class="lbempty">${people.length ? 'Nobody by that name yet.' : 'Nobody here yet.'}</p>`;
 }
 

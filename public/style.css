@@ -1225,3 +1225,34 @@ html[data-fun="on"] .histpage > :not(.revs) {
   .pcols .mini .byline .ghs { flex-basis: auto; margin-top: 0; }
   .pcols .mini .byline .ghs::before { content: '·'; margin: 0 10px; }
 }
+
+/* ===== Profile round 2 (Danny 12/19): usernames, real names, Google sign-in ===== */
+/* boards + person page: real name, @username under it. People list: @username next to the name. */
+.rk .handle { display: block; font-family: var(--mono); font-size: 12px; line-height: 1.35; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .handle { font-family: var(--mono); font-size: 12px; color: var(--ink-2); margin-left: 6px; }
+.phero .phandle { margin: 2px 0 0; font-family: var(--mono); font-size: 14px; color: var(--ink-2); }
+/* Google's button rules: white, their four-color G, a thin grey border; dark = their dark button */
+.oauth .btn.goo { background: #fff; color: #1f1f1f; border-color: #747775; }
+.oauth .btn.goo:hover { background: #f2f2f2; }
+.oauth .btn.goo svg { width: 18px; height: 18px; }
+:root[data-theme="dark"] .oauth .btn.goo { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+:root[data-theme="dark"] .oauth .btn.goo:hover { background: #1f1f21; }
+/* the profile box: username with an @ in front, real name next to it */
+.pfnames .field { margin-bottom: var(--s4); }
+.pfhandle { position: relative; display: flex; align-items: center; }
+.pfhandle .pfat { position: absolute; left: 12px; color: var(--ink-2); font-family: var(--mono); pointer-events: none; }
+.field .pfhandle input { padding-left: 28px; font-family: var(--mono); }
+#pfuserhint b { font-weight: 600; color: var(--ink-2); overflow-wrap: anywhere; }
+.pfnames .field { margin-bottom: var(--s2); }
+.pfnames .field input { height: 48px; line-height: 1.2; }
+.pfurlrow { margin: 0 0 var(--s4); font-size: 13px; color: var(--ink-3); }
+.pfnames { align-items: start; } .pfnames .field { align-content: start; }
+/* Sloane's look check 12/19 */
+.oauth .btn.goo { font-family: Roboto, "Helvetica Neue", Arial, sans-serif; font-weight: 500; }
+#profbox [aria-invalid="true"], #profbox [aria-invalid="true"]:focus-visible { border-color: var(--accent); outline-color: var(--accent); }
+.pfurlrow .pfaddr { display: block; }
+.pfurlrow.bad .pfaddr { display: none; }
+.pfnames + .formerr { margin: 0 0 var(--s2); }
+.builtby .bbhandle { font-family: var(--mono); font-size: 13px; color: var(--ink-2); }
+.menu .pop small.whohead { display: grid; gap: 2px; }
+.menu .pop small.whohead b { color: var(--ink); font-size: 13px; font-family: var(--mono); font-weight: 600; }

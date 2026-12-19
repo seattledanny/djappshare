@@ -9,6 +9,8 @@ jar() { echo "/tmp/djas-prof-$1.jar"; }
 sqlq() { curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"; }
 sqlx() { local r; r=$(sqlq "$1"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 sqlv() { sqlq "$1" | python3 -c "import json,sys;r=json.load(sys.stdin)['results'][0];print(r[0]['v'] if r else '')"; }
+# person pages live at /people/<username> since 12/19 (/people/<id> 301s there)
+purl() { sqlv "SELECT '/people/' || COALESCE(username, id) AS v FROM users WHERE id = $1"; }
 tip() { local c; c=$(printf %s "$1" | cksum | cut -d' ' -f1); echo "10.$((c % 250)).$((c / 250 % 250)).$((c / 62500 % 250))"; }
 signin() { local J; J=$(jar $1)
   [ -s $J ] && curl -s -b $J "$B/api/me" | grep -q '"user":{' && return
@@ -86,8 +88,8 @@ r=$(py "/api/people/$ANA" "[l['url'] for l in d['person']['links']][:2]"); [ "$r
 r=$(py "/api/apps/sw1tcher" "(lambda p:(p['id'],p['photo'],p['heading'],p['social']['kind'],p['site']))(d['app']['builder_profile'])"); [ "$r" = "($ANA, '$PH2', 'Wedding DJ in Seattle', 'facebook', 'https://ana.example.com/mixes')" ] && ok "Built by box gets the profile" || bad "builder_profile" "$r"
 r=$(py "/api/people" "[p.get('avatar') for p in d['people'] if p['id']==$ANA]"); [ "$r" = "['$PH2']" ] && ok "People uses the photo" || bad "people avatar" "$r"
 r=$(py "/api/leaderboard/builders?period=all" "[b.get('avatar') for b in d['rows'] if b['id']==$ANA]"); [ "$r" = "['$PH2']" ] && ok "Top builders uses the photo" || bad "board avatar" "$r"
-code=$(curl -s -o /dev/null -w '%{http_code}' "$B/people/$BEN"); [ "$code" = 200 ] && ok "profile alone gives a person page" || bad "ben page" $code
-t=$(get "/people/$ANA"); echo "$t" | grep -q '<b>bold</b>' && bad "html" "bio not escaped on page" || ok "bio never sent as live HTML on the page"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$B$(purl $BEN)"); [ "$code" = 200 ] && ok "profile alone gives a person page" || bad "ben page" $code
+t=$(get "$(purl $ANA)"); echo "$t" | grep -q '<b>bold</b>' && bad "html" "bio not escaped on page" || ok "bio never sent as live HTML on the page"
 ALL=$(get "/api/people/$ANA"; get /api/apps/sw1tcher; get /api/people); echo "$ALL" | grep -q '@example.com' && bad "privacy" "email leaked" || ok "no emails in profile data"
 # hidden / banned / seed: no profile extras in the Built by box
 sqlx "UPDATE users SET hide_people = 1 WHERE id = $ANA"

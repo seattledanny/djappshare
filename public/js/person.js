@@ -1,6 +1,6 @@
 // One person: who they are, apps built (claimed), apps added, recent edits. Nothing social: no follows, no follower counts.
-import { $, boot, esc, betaBadge, safeUrl, host, fmtDate, ago, UP, ghStats, intro, openProfile } from './common.js?v=20261219rc';
-import { who, personUrl, num, plural } from './lbrows.js?v=20261219rc';
+import { $, boot, esc, betaBadge, safeUrl, host, fmtDate, ago, UP, ghStats, intro, openProfile } from './common.js?v=20261219r2';
+import { who, personUrl, num, plural } from './lbrows.js?v=20261219r2';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 let d;
@@ -24,7 +24,7 @@ function builtCard(a) {
     ${upbox(a.votes)}</div>`;
 }
 function addedCard(a) {
-  const by = a.builder ? (a.builder_id ? `Built by <a href="${personUrl(a.builder_id)}">${esc(a.builder)}</a>` : `Built by ${esc(a.builder)}`) : '';
+  const by = a.builder ? (a.builder_id ? `Built by <a href="${personUrl(a.builder_id, a.builder_username)}">${esc(a.builder)}</a>` : `Built by ${esc(a.builder)}`) : '';
   return `<div class="mini">${shot(a)}
     <div><h3><a href="/app/${esc(a.slug)}">${esc(a.name)}</a>${betaBadge(a)}</h3><p>${esc(a.tagline)}</p>
       <div class="byline">${by ? `<span>${by}</span>` : ''}<span>Added ${fmtDate(a.added_at, true)}</span></div></div>
@@ -65,6 +65,7 @@ else {
       ${who(d)}
       <div>
         <h1>${esc(d.name)}</h1>
+        ${d.username && d.name.toLowerCase() !== d.username.toLowerCase() ? `<p class="phandle">@${esc(d.username)}</p>` : ''}
         ${d.line ? `<p>${esc(d.line)}</p>` : ''}
         ${d.bio ? `<p class="pbio">${esc(d.bio)}</p>` : ''}
         <div class="plinks">${links}${d.since ? `<span class="since">On DJ AppShare since ${MON[since.getUTCMonth()]} ${since.getUTCFullYear()}</span>` : ''}</div>

@@ -123,7 +123,7 @@ export const ICONS = `<svg width="0" height="0" style="position:absolute" aria-h
 export const UP = '<svg viewBox="0 0 14 14"><path d="M7 2 13 11H1z" fill="currentColor"/></svg>';
 
 // ---------- state ----------
-export const state = { me: { user: null, github: false } };
+export const state = { me: { user: null, github: false, google: false } };
 export const signedIn = () => !!state.me.user;
 
 // ---------- header ----------
@@ -162,14 +162,17 @@ function renderWho() {
   const u = state.me.user;
   if (!u) { el.innerHTML = '<a class="btn ghost hide-m" href="#signin">Sign in</a>'; return; }
   el.className = 'menu';
+  // one account, several ways in (Danny 12/19): email, GitHub, Google
+  const ways = [u.has_email && 'email', u.github_login && 'GitHub', u.has_google && 'Google'].filter(Boolean);
+  const nx = encodeURIComponent(location.pathname);
   el.innerHTML = `<button class="btn ghost" type="button" aria-haspopup="true" aria-expanded="false">${esc(u.name || 'Account')}</button>
     <div class="pop" hidden>
-      <small>Signed in${u.github_login ? ' with GitHub' : ' by email'}</small>
-      ${u.github_login || !state.me.github ? '' : '<a href="/api/auth/github?next=' + encodeURIComponent(location.pathname) + '">Connect GitHub</a>'}
+      <small class="whohead">${u.username ? `<b>@${esc(u.username)}</b>` : ''}Signs in with ${esc(ways.join(', ') || 'email')}</small>
+      ${u.github_login || !state.me.github ? '' : `<a href="/api/auth/github?next=${nx}">Connect GitHub</a>`}
+      ${u.has_google || !state.me.google ? '' : `<a href="/api/auth/google?next=${nx}">Connect Google</a>`}
       ${u.mod ? '<a href="/admin">Back end</a>' : ''}
       ${u.banned ? '<small>Your account is read-only.</small>' : ''}
       <button type="button" data-act="profile">Edit profile</button>
-      <button type="button" data-act="name">Change name</button>
       <button type="button" data-act="hide" aria-pressed="${!!u.hidden}">${u.hidden ? 'Show me in People' : 'Hide me from People'}</button>
       <button type="button" data-act="out">Sign out</button>
     </div>`;
@@ -178,7 +181,6 @@ function renderWho() {
   // one document listener for the menu, however often the menu is redrawn
   if (!menuCloser) { menuCloser = () => { const p = $('#who .pop'), b = $('#who > button'); if (p) p.hidden = true; if (b) b.setAttribute('aria-expanded', 'false'); }; document.addEventListener('click', menuCloser); }
   pop.querySelector('[data-act="out"]').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => { }); location.reload(); };
-  pop.querySelector('[data-act="name"]').onclick = () => openName(true);
   pop.querySelector('[data-act="profile"]').onclick = () => openProfile();
   // Hide me from People (Danny 12/18): off People, no person page, "someone" on the boards
   pop.querySelector('[data-act="hide"]').onclick = async () => {
@@ -202,11 +204,14 @@ function syncThemeLabel() {
 }
 
 // ---------- sign-in dialog ----------
+// Google's own four-color G (their sign-in button rules: the G as is, on white, "Continue with Google")
+const GOOGLE_G = '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72A5.4 5.4 0 0 1 3.68 9c0-.6.1-1.18.29-1.72V4.95H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.05l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>';
 const SIGNIN = () => `<div class="scrim" id="signin" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="st">
     <h2 id="st">Sign in</h2>
     <p>You need an account to add or edit apps, vote or comment. Reading is open to everyone.</p>
     <div class="oauth">
+      ${state.me.google ? `<a class="btn goo" id="goobtn" href="/api/auth/google">${GOOGLE_G}Continue with Google</a>` : ''}
       ${state.me.github
         ? `<a class="btn gh" id="ghbtn" href="/api/auth/github"><svg viewBox="0 0 16 16"><use href="#gh"/></svg>Continue with GitHub</a>`
         : `<span class="btn gh" aria-disabled="true"><svg viewBox="0 0 16 16"><use href="#gh"/></svg>Continue with GitHub</span>`}
@@ -225,19 +230,6 @@ const SIGNIN = () => `<div class="scrim" id="signin" hidden>
     </form>
     <p style="margin:var(--s3) 0 0;font-size:13px;color:var(--ink-3)">No password. We never show your email.</p>
   </div>
-</div>`;
-
-const NAME = `<div class="scrim" id="namebox" hidden>
-  <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="nt" novalidate>
-    <h2 id="nt">Pick a name</h2>
-    <p>This shows next to what you share and say. Not your email.</p>
-    <div class="field" style="margin-bottom:var(--s3)">
-      <label for="nm">Name</label>
-      <input id="nm" maxlength="30" autocomplete="nickname" placeholder="djkaylee" required>
-    </div>
-    <p class="formerr" id="nmerr"></p>
-    <div class="row"><button class="btn" type="button" id="nmcancel">Later</button><button class="btn primary" type="submit">Save</button></div>
-  </form>
 </div>`;
 
 let lastFocus = null;
@@ -259,8 +251,10 @@ function wireDialog(el) {
 
 export function openSignin() {
   const si = $('#signin');
-  const gh = $('#ghbtn', si);
-  if (gh) gh.href = '/api/auth/github?next=' + encodeURIComponent(location.pathname + location.search);
+  const nx = encodeURIComponent(location.pathname + location.search);
+  const gh = $('#ghbtn', si), goo = $('#goobtn', si);
+  if (gh) gh.href = '/api/auth/github?next=' + nx;
+  if (goo) goo.href = '/api/auth/google?next=' + nx;
   openDialog(si);
 }
 
@@ -283,35 +277,27 @@ function wireSignin() {
   };
 }
 
-export function openName(force) {
-  const nb = $('#namebox');
-  $('#nm').value = (state.me.user && state.me.user.name) || '';
-  $('#nmcancel').hidden = !force && false;
-  openDialog(nb);
-}
-function wireName() {
-  const nb = $('#namebox');
-  wireDialog(nb);
-  $('#nmcancel').onclick = () => closeDialog(nb);
-  nb.querySelector('form').onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const r = await api('/api/me/name', { method: 'POST', body: { name: $('#nm').value.trim() } });
-      state.me.user.name = r.name; state.me.user.needs_name = false;
-      closeDialog(nb); renderWho(); toast('Saved.');
-      document.dispatchEvent(new CustomEvent('named'));
-    } catch (x) { $('#nmerr').textContent = x.message; }
-  };
-}
+// The old "Pick a name" box is gone (Danny 12/19): the username and real name live in the Edit profile box.
+export const openName = () => openProfile({ first: true });
 
-
-// ---------- Edit profile (Danny 12/18) ----------
+// ---------- Edit profile (Danny 12/18; one box for everything 12/19) ----------
+// Username (the handle in /people/<username>) + real name (optional) + photo + heading + about + links, one Save.
 // Photo: cropped to a square from the middle and shrunk to 256 px here, sent as a JPEG (the server strips any
-// metadata again). Heading 60, description 280, one Facebook OR Instagram link, a website (https).
+// metadata again). No upload? The site uses their Google photo, GitHub avatar or Gravatar, in that order.
+// Heading 60, description 280, one Facebook OR Instagram link, a website (https).
+const USERNAME_OK = /^(?=.*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9_-]{1,28})[A-Za-z0-9]$/;
 const PROFILE_BOX = `<div class="scrim" id="profbox" hidden>
   <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="pft" novalidate>
     <h2 id="pft">Edit profile</h2>
-    <p>Shows on your page in People and in the Built by box of apps you claimed. Everything is optional.</p>
+    <p id="pfintro"></p>
+    <div class="pair pfnames">
+      <div class="field"><label for="pfuser">Username</label>
+        <div class="pfhandle"><span class="pfat" aria-hidden="true">@</span><input id="pfuser" maxlength="30" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="djkaylee" required aria-describedby="pfuserhint"></div></div>
+      <div class="field"><label for="pfname">Real name <span class="hint">optional</span></label>
+        <input id="pfname" maxlength="50" autocomplete="name" placeholder="Kaylee Jones">
+        </div>
+    </div>
+    <p class="hint pfurlrow" id="pfuserhint"><span class="pfaddr">Your page: djappshare.org/people/<b id="pfurl">you</b></span>Your real name shows with @username under it.</p>
     <div class="pfphoto">
       <span class="avi pfprev" id="pfprev" aria-hidden="true"></span>
       <div class="pfbtns">
@@ -322,7 +308,7 @@ const PROFILE_BOX = `<div class="scrim" id="profbox" hidden>
       </div>
     </div>
     <div class="field"><label for="pfhead">Heading <span class="hint">optional</span></label>
-      <input id="pfhead" maxlength="60" placeholder="Wedding DJ in Seattle. I build tools for my gigs.">
+      <input id="pfhead" maxlength="60" placeholder="Wedding DJ in Seattle.">
       <span class="hint count" data-for="pfhead"></span></div>
     <div class="field"><label for="pfbio">About you <span class="hint">optional</span></label>
       <textarea id="pfbio" rows="4" maxlength="280" placeholder="A few lines: what you play, what you build, what you're into."></textarea>
@@ -336,20 +322,27 @@ const PROFILE_BOX = `<div class="scrim" id="profbox" hidden>
   </form>
 </div>`;
 let pf = null;   // pf.photo: undefined = unchanged, Blob = new photo, null = take it off
+const PHOTO_HINT = 'Cropped to a square. Camera and location data removed.';
+// src = their own photo (or the new one); without one, the auto photo shows (not removable here: it comes from that site)
 function pfPreview(src) {
-  const el = $('#pfprev'), u = state.me.user;
-  el.innerHTML = src ? `<img src="${esc(src)}" alt="">` : esc((u.name || '?').replace(/^dj\s+/i, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?');
-  el.classList.toggle('pic', !!src);
+  const el = $('#pfprev'), u = state.me.user, auto = src ? null : (u.profile || {}).auto_photo;
+  const show = src || (auto && auto.url);
+  el.innerHTML = show ? `<img src="${esc(show)}" alt="" referrerpolicy="no-referrer">` : esc((u.name || '?').replace(/^dj\s+/i, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?');
+  el.classList.toggle('pic', !!show);
   $('#pfclear').hidden = !src;
+  if (!u.photo_locked) $('#pfhint').textContent = src ? PHOTO_HINT : auto ? `Your ${auto.from} photo shows for now. Choose one to use your own.` : PHOTO_HINT;
 }
 // show a save error under the field it's about (red border, read out by screen readers)
-const pfFieldFor = m => /website/i.test(m) ? 'pfsite' : /facebook|instagram/i.test(m) ? 'pfsocial' : /heading/i.test(m) ? 'pfhead' : /description/i.test(m) ? 'pfbio' : null;
+const pfFieldFor = m => /real name|name is taken/i.test(m) ? 'pfname' : /username|dashes or underscores|one letter|start and end/i.test(m) ? 'pfuser'
+  : /website/i.test(m) ? 'pfsite' : /facebook|instagram/i.test(m) ? 'pfsocial' : /heading/i.test(m) ? 'pfhead' : /description/i.test(m) ? 'pfbio' : null;
 function pfMark(id, msg) {
   const err = $('#pferr');
   for (const el of document.querySelectorAll('#profbox [aria-invalid]')) { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); }
   err.textContent = msg;
   const f = id && $('#' + id);
-  if (f && msg) { f.setAttribute('aria-invalid', 'true'); f.setAttribute('aria-describedby', 'pferr'); f.closest('.field').append(err); f.focus(); }
+  $('#profbox .pfurlrow').classList.toggle('bad', id === 'pfuser' && !!msg);   // don't show a refused name as their address
+  // username / real name errors go under both fields (full width); others under their own field
+  if (f && msg) { f.setAttribute('aria-invalid', 'true'); f.setAttribute('aria-describedby', 'pferr'); const pair = f.closest('.pfnames'); if (pair) pair.after(err); else f.closest('.field').append(err); f.focus(); }
   else $('#profbox .pfrow').before(err);
 }
 function pfCount() {
@@ -373,18 +366,26 @@ async function squarePhoto(file) {
   if (!blob) throw new Error('We can’t read that picture. Try a JPG or PNG.');
   return { blob, url: c.toDataURL('image/jpeg', 0.86) };
 }
-export function openProfile() {
-  if (!requireUser()) return;
+// first = a new account with no username yet: same box, asks for the username first
+export function openProfile({ first = false } = {}) {
+  if (!state.me.user) { openSignin(); return; }
   if (!$('#profbox')) { document.body.insertAdjacentHTML('beforeend', PROFILE_BOX); wireProfile(); }
-  const p = state.me.user.profile || {};
-  pf = { photo: undefined };
+  const u = state.me.user, p = u.profile || {};
+  first = first || !u.username;
+  pf = { photo: undefined, first };
+  $('#pft').textContent = first ? 'Pick a username' : 'Edit profile';
+  $('#pfintro').textContent = first ? 'It shows next to what you share and say, never your email. The rest is optional, now or later.'
+    : 'Shows on your page in People and in the Built by box of apps you claimed.';
+  $('#pfcancel').textContent = first ? 'Later' : 'Cancel';
+  $('#pfuser').value = u.username || ''; $('#pfname').value = u.real_name || '';
   $('#pfhead').value = p.heading || ''; $('#pfbio').value = p.bio || ''; $('#pfsocial').value = p.social_url || ''; $('#pfsite').value = p.site_url || '';
-  const locked = !!state.me.user.photo_locked;
-  pfMark(null, ''); $('#pfhint').textContent = locked ? 'A moderator took down your photo, so you can’t add a new one for now.' : 'Cropped to a square. Camera and location data removed.';
+  const locked = !!u.photo_locked;
+  pfMark(null, ''); $('#pfhint').textContent = locked ? 'A moderator took down your photo, so you can’t add a new one for now.' : PHOTO_HINT;
   $('#pfpick').hidden = locked;
-  pfPreview(p.photo); pfCount();
+  pfPreview(p.photo); pfCount(); pfUrl();
   openDialog($('#profbox'));
 }
+function pfUrl() { const v = $('#pfuser').value.trim().replace(/^@/, ''); $('#pfurl').textContent = v || 'you'; }
 function wireProfile() {
   const box = $('#profbox');
   wireDialog(box);
@@ -400,20 +401,26 @@ function wireProfile() {
     catch (x) { pfMark(null, x.message); }
   };
   for (const id of ['pfhead', 'pfbio']) $('#' + id).addEventListener('input', pfCount);
-  for (const id of ['pfhead', 'pfbio', 'pfsocial', 'pfsite']) $('#' + id).addEventListener('input', e => { if (e.target.hasAttribute('aria-invalid')) pfMark(null, ''); });
+  $('#pfuser').addEventListener('input', pfUrl);
+  for (const id of ['pfuser', 'pfname', 'pfhead', 'pfbio', 'pfsocial', 'pfsite']) $('#' + id).addEventListener('input', e => { if (e.target.hasAttribute('aria-invalid')) pfMark(null, ''); });
   box.querySelector('form').onsubmit = async e => {
     e.preventDefault();
-    const btn = $('#pfsave'); btn.disabled = true; pfMark(null, '');
+    const btn = $('#pfsave'); pfMark(null, '');
+    const want = $('#pfuser').value.trim().replace(/^@/, '');
+    if (!USERNAME_OK.test(want)) { pfMark('pfuser', want ? 'Use 3 to 30 letters, numbers, dashes or underscores, with at least one letter. Start and end with a letter or number.' : 'Pick a username.'); return; }
+    btn.disabled = true;
     try {
       const u = state.me.user, p = { ...(u.profile || {}) };
       if (pf.photo) { const fd = new FormData(); fd.append('file', pf.photo, 'photo.jpg'); p.photo = (await api('/api/me/photo', { method: 'POST', body: fd })).photo; }
       else if (pf.photo === null && p.photo) { await api('/api/me/photo/remove', { method: 'POST', body: {} }); p.photo = null; }
       pf.photo = undefined;
       u.profile = { ...(u.profile || {}), photo: p.photo || null };   // the photo step is done even if the text save below fails
-      const r = await api('/api/me/profile', { method: 'POST', body: { heading: $('#pfhead').value, bio: $('#pfbio').value, social_url: $('#pfsocial').value, site_url: $('#pfsite').value } });
+      const r = await api('/api/me/profile', { method: 'POST', body: { username: want, real_name: $('#pfname').value, heading: $('#pfhead').value, bio: $('#pfbio').value, social_url: $('#pfsocial').value, site_url: $('#pfsite').value } });
       u.profile = { ...r.profile, photo: p.photo || null };
-      closeDialog(box);
-      toast('Saved. Your page shows it now; the boards catch up within 5 minutes.');
+      u.name = r.name; u.username = r.username; u.real_name = r.real_name; u.needs_name = false;
+      closeDialog(box); renderWho();
+      toast(pf.first ? `Welcome, @${r.username}.` : 'Saved. Your page shows it now; the boards catch up within 5 minutes.');
+      if (pf.first) document.dispatchEvent(new CustomEvent('named'));
       document.dispatchEvent(new CustomEvent('profile-saved'));
     } catch (x) { pfMark(pfFieldFor(x.message), x.message); }
     finally { btn.disabled = false; }
@@ -423,7 +430,7 @@ function wireProfile() {
 // Call before doing anything that needs an account. Returns true if ready.
 export function requireUser() {
   if (!state.me.user) { openSignin(); return false; }
-  if (state.me.user.needs_name) { openName(); return false; }
+  if (state.me.user.needs_name) { openProfile({ first: true }); return false; }
   return true;
 }
 
@@ -577,9 +584,9 @@ export async function boot(opts = {}) {
   const qs = new URLSearchParams(location.search);
   const ts = $('#topsearch');
   if (ts && qs.get('q')) $('#q', ts).value = qs.get('q');
-  state.me = opts.me || await api('/api/me').catch(() => ({ user: null, github: false }));
-  document.body.insertAdjacentHTML('beforeend', SIGNIN() + NAME);
-  wireSignin(); wireName(); renderWho();
+  state.me = opts.me || await api('/api/me').catch(() => ({ user: null, github: false, google: false }));
+  document.body.insertAdjacentHTML('beforeend', SIGNIN());
+  wireSignin(); renderWho();
   document.addEventListener('click', e => {
     const a = e.target.closest('a[href="#signin"]');
     if (a) { e.preventDefault(); openSignin(); }
@@ -588,11 +595,12 @@ export async function boot(opts = {}) {
   hashDialogs();
   const si = qs.get('signin');
   if (si) {
-    toast({ expired: 'That sign-in link ran out or was used. Get a new one.', nogithub: 'GitHub sign-in is coming soon. Use email for now.', failed: 'GitHub sign-in didn\'t work. Try again.' }[si] || 'Sign-in didn\'t work.');
+    toast({ expired: 'That sign-in link ran out or was used. Get a new one.', nogithub: 'GitHub sign-in is coming soon. Use email for now.', nogoogle: 'Google sign-in isn\u2019t on yet. Use GitHub or email.',
+      unverified: 'Google hasn\u2019t checked that email yet, so we can\u2019t use it. Use another way to sign in.', failed: 'That sign-in didn\'t work. Try again.' }[si] || 'Sign-in didn\'t work.');
     qs.delete('signin');
     history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + location.hash);
     if (!state.me.user) setTimeout(openSignin, 400);
   }
-  if (state.me.user && state.me.user.needs_name) setTimeout(() => openName(), 300);
+  if (state.me.user && state.me.user.needs_name) setTimeout(() => openProfile({ first: true }), 300);
   return state.me;
 }
