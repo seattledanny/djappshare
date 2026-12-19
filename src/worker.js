@@ -272,7 +272,7 @@ async function setHidden(req, env, user) {
 }
 
 const meJson = (u, env) => ({
-  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.name && !u.github_login } : null,
+  user: u ? { id: u.id, name: u.name || u.github_login || null, github_login: u.github_login || null, has_email: !!u.email, admin: !!u.admin, mod: !!u.mod, banned: !!u.banned, hidden: !!u.hide_people, needs_name: !u.name && !u.github_login, profile: myProfile(u) } : null,
   github: githubEnabled(env),
 });
 
@@ -677,6 +677,147 @@ async function githubInfo(env, input, { light = false, store = null, first = [] 
   };
 }
 
+
+// ---------- profiles (Danny 12/18): every signed-in user can set a photo, a heading, a short bio,
+// one Facebook OR Instagram link and a website. Shown on their person page and in the Built by box of apps
+// they claimed; the boards and People use the photo. No followers, nothing social.
+// The photo is cropped to a square in the browser and sent as a JPEG; the server checks it is a real square
+// JPEG (64-512 px), strips every metadata block (EXIF, GPS, comments), and stores it in R2 as /img/<random>.jpg.
+const PROFILE_HEADING = 60, PROFILE_BIO = 280, PHOTO_MAX_BYTES = 300 * 1024;
+const photoOf = r => r && typeof r.photo === 'string' && /^\/img\/[a-z0-9-]{1,64}\.jpg$/.test(r.photo) ? r.photo : null;
+const picOf = r => photoOf(r) || avatarOf(r.avatar_url);
+// one line, no control characters, spaces collapsed
+const oneLine = (v, max) => clean(String(v ?? '').replace(/\s+/g, ' '), max);
+// plain text: keep single line breaks, at most one blank line in a row
+const plainText = (v, max) => clean(String(v ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n'), max);
+function socialUrl(v) {
+  const u = httpUrl(v);
+  if (!u) return null;
+  const x = new URL(u);
+  const h = x.hostname.toLowerCase().replace(/^(www|m)\./, '');
+  if (x.protocol !== 'https:' && x.protocol !== 'http:') fail(400, 'Use a facebook.com or instagram.com link.');
+  if ((h !== 'facebook.com' && h !== 'instagram.com') || !/^\/[A-Za-z0-9_.\-/]{1,80}$/.test(x.pathname) || x.pathname === '/') fail(400, 'Use a link to your facebook.com or instagram.com page.');
+  if (/^\/(profile\.php|share|sharer|groups|watch|p|reel|stories)(\/|$)/i.test(x.pathname)) fail(400, 'Use the link to your own page, like facebook.com/yourname or instagram.com/yourname.');
+  return `https://www.${h}${x.pathname.replace(/\/+$/, '')}`;   // query strings (trackers) dropped
+}
+const socialKind = u => u && /instagram\.com\//.test(u) ? 'instagram' : u ? 'facebook' : null;
+function siteUrl(v) {
+  const raw = clean(v, 500);
+  if (!raw) return null;
+  if (/^http:\/\//i.test(raw)) fail(400, 'Your website link must start with https://');
+  const u = httpUrl(raw);
+  if (!u || new URL(u).protocol !== 'https:') fail(400, 'Your website link must start with https://');
+  return u;
+}
+// public profile bits of a user row (only what they set)
+function profileOf(r) {
+  if (!r) return {};
+  const o = {};
+  if (r.heading) o.heading = r.heading;
+  if (r.bio) o.bio = r.bio;
+  if (r.social_url) o.social = { kind: socialKind(r.social_url), url: r.social_url };
+  if (r.site_url) o.site = r.site_url;
+  return o;
+}
+const myProfile = u => ({ photo: photoOf(u), heading: u.heading || '', bio: u.bio || '', social_url: u.social_url || '', site_url: u.site_url || '' });
+
+async function saveProfile(req, env, user) {
+  needUser(user);
+  const b = await body(req);
+  await rateLimit(env, 'profile:' + user.id, 20, 3600, 'That\'s a lot of profile changes. Try again in a bit.');
+  const heading = oneLine(b.heading, PROFILE_HEADING + 1), bio = plainText(b.bio, PROFILE_BIO + 1);
+  if (heading.length > PROFILE_HEADING) fail(400, `Keep the heading to ${PROFILE_HEADING} characters.`);
+  if (bio.length > PROFILE_BIO) fail(400, `Keep the description to ${PROFILE_BIO} characters.`);
+  const social = socialUrl(b.social_url), site = siteUrl(b.site_url);
+  await env.DB.prepare('UPDATE users SET heading = ?, bio = ?, social_url = ?, site_url = ?, profile_at = ? WHERE id = ?')
+    .bind(heading || null, bio || null, social, site, now(), user.id).run();
+  await dropPersonCache(env, user.id);
+  return json({ ok: true, profile: { ...myProfile({ ...user, heading, bio, social_url: social, site_url: site }), photo: photoOf(user) } });
+}
+
+// Walk the whole JPEG: keep only what's needed to draw the picture. Drop APP1-APP15 (EXIF, XMP, GPS, ICC) and COM
+// everywhere (also between scans), stop at the end-of-image marker and drop anything after it.
+// Returns { bytes, w, h } or null if it isn't a JPEG we can read.
+function cleanJpeg(b) {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
+  const out = [b.subarray(0, 2)]; let i = 2, w = 0, h = 0, done = false;
+  while (i + 1 < b.length) {
+    if (b[i] !== 0xff) return null;
+    const m = b[i + 1];
+    if (m === 0xff) { i++; continue; }                          // fill byte
+    if (m === 0xd9) { out.push(b.subarray(i, i + 2)); done = true; break; }   // end of image
+    if (m >= 0xd0 && m <= 0xd7) { out.push(b.subarray(i, i + 2)); i += 2; continue; }
+    if (i + 4 > b.length) return null;
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if (len < 2 || i + 2 + len > b.length) return null;
+    if ((m >= 0xc0 && m <= 0xcf) && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      if (len < 8) return null;
+      h = (b[i + 5] << 8) | b[i + 6]; w = (b[i + 7] << 8) | b[i + 8];
+    }
+    const drop = (m >= 0xe1 && m <= 0xef) || m === 0xfe;
+    if (!drop) out.push(b.subarray(i, i + 2 + len));
+    i += 2 + len;
+    if (m === 0xda) {                                           // start of scan: image data runs to the next real marker
+      const s0 = i;
+      while (i + 1 < b.length && !(b[i] === 0xff && b[i + 1] !== 0x00 && !(b[i + 1] >= 0xd0 && b[i + 1] <= 0xd7))) i++;
+      if (i + 1 >= b.length) return null;                       // no end marker
+      out.push(b.subarray(s0, i));
+    }
+  }
+  if (!done || !w || !h) return null;
+  const total = out.reduce((n, x) => n + x.length, 0), bytes = new Uint8Array(total);
+  let o = 0; for (const x of out) { bytes.set(x, o); o += x.length; }
+  return { bytes, w, h };
+}
+async function savePhoto(req, env, user) {
+  needUser(user);
+  await rateLimit(env, 'photo:' + user.id, 10, DAY, 'That\'s enough new photos for today.');
+  const len = Number(req.headers.get('content-length') || 0);
+  if (!len) fail(411, 'Bad upload.');
+  if (len > PHOTO_MAX_BYTES + 4096) fail(413, 'That photo is too big. Pick it again (we shrink it for you).');
+  const form = await req.formData().catch(() => fail(400, 'Bad upload.'));
+  const file = form.get('file');
+  if (!file || typeof file === 'string') fail(400, 'No photo.');
+  if (file.size > PHOTO_MAX_BYTES) fail(413, 'That photo is too big. Pick it again (we shrink it for you).');
+  const j = cleanJpeg(new Uint8Array(await file.arrayBuffer()));
+  if (!j) fail(415, 'That isn\'t a photo we can read. Try a JPG or PNG.');
+  if (j.w !== j.h || j.w < 64 || j.w > 512) fail(400, 'Photos must be square, 64 to 512 pixels.');
+  const key = `p${randomToken(12)}.jpg`, path = `/img/${key}`, oldPath = photoOf(user);
+  await env.SHOTS.put(key, j.bytes, { httpMetadata: { contentType: 'image/jpeg' } });
+  let swapped = false;
+  try {
+    // only swap if nobody changed the photo meanwhile (a second upload, a moderator clear)
+    const r = await env.DB.batch([
+      env.DB.prepare('UPDATE users SET photo = ?, profile_at = ? WHERE id = ? AND photo IS ?').bind(path, now(), user.id, user.photo ?? null),
+      env.DB.prepare('INSERT INTO uploads (key, user_id, content_type, created_at) SELECT ?, ?, ?, ? WHERE changes() > 0').bind(key, user.id, 'image/jpeg', now()),
+    ]);
+    swapped = r[0].meta.changes > 0;
+  } catch (e) { await env.SHOTS.delete(key).catch(() => { }); throw e; }
+  if (!swapped) { await env.SHOTS.delete(key).catch(() => { }); fail(409, 'Your photo changed in another window. Try again.'); }
+  await dropPhoto(env, oldPath, user.id);   // the old one
+  await dropPersonCache(env, user.id);
+  return json({ ok: true, photo: path }, 201);
+}
+async function removePhoto(env, user) {
+  needUser(user);
+  await rateLimit(env, 'photorm:' + user.id, 20, DAY, 'That\'s a lot of photo changes for today.');
+  await env.DB.prepare('UPDATE users SET photo = NULL, profile_at = ? WHERE id = ? AND photo IS ?').bind(now(), user.id, user.photo ?? null).run();
+  await dropPhoto(env, photoOf(user), user.id);
+  await dropPersonCache(env, user.id);
+  return json({ ok: true, photo: null });
+}
+async function dropPhoto(env, path, uid) {
+  if (!path) return;
+  const key = path.slice(5);
+  try { await env.SHOTS.delete(key); } catch { return; }   // storage first: if this fails the uploads row stays, so the file is never lost track of
+  await env.DB.prepare('DELETE FROM uploads WHERE key = ? AND user_id = ?').bind(key, uid).run();
+}
+// the person page + API sit in the edge cache 5 min; a profile change shows at once on the person's own page
+async function dropPersonCache(env, id) {
+  if (!/^https:/.test(env.SITE_URL || '') || typeof caches === 'undefined') return;
+  await caches.default.delete(new Request(new URL(`/api/people/${id}`, env.SITE_URL).href)).catch(() => { });
+}
+
 // ---------- apps ----------
 // Status (Danny, 12/18): 'released' (default, no badge) or 'beta' (a big work in progress, orange BETA badge).
 const STATUSES = ['released', 'beta'];
@@ -732,7 +873,13 @@ async function appDetail(env, user, slug) {
   const videos = vd.results.map(({ added_by, ...v }) => ({ ...v, removable: !!user && (!v.pinned || builderish) }));
   const wiki = await wikiInfo(env, a);
   const clicks = await clickCounts(env, a.id, builderish);
+  let builder_profile = null;
+  if (a.claimed_by) {
+    const cu = await env.DB.prepare('SELECT id, name, github_login, avatar_url, photo, heading, bio, social_url, site_url, banned_at, role, hide_people FROM users WHERE id = ?').bind(a.claimed_by).first();
+    if (cu && !cu.banned_at && cu.role !== 'seed' && !cu.hide_people) builder_profile = { id: cu.id, name: cu.name || cu.github_login || null, photo: photoOf(cu), ...profileOf(cu) };
+  }
   return appJson(a, {
+    builder_profile,
     clicks,
     voted, comments_list: comments, videos, can_remove: await canRemove(env, user, a), can_claim: canClaim, is_owner: isOwner,
     is_builder: !!user && user.id === a.claimed_by, locked: builderish ? [] : lockedFor(user, a), ...wiki,
@@ -783,7 +930,7 @@ async function spamBrake(env, user, kind) {
     app: 'SELECT COUNT(*) n FROM apps WHERE shared_by = ? AND created_at > ?',
     comment: 'SELECT COUNT(*) n FROM comments WHERE user_id = ? AND created_at > ?',
     video: 'SELECT COUNT(*) n FROM videos WHERE added_by = ? AND created_at > ?',
-    upload: 'SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ?',
+    upload: "SELECT COUNT(*) n FROM uploads WHERE user_id = ? AND created_at > ? AND key NOT GLOB 'p*.jpg'",   // profile photos have their own limit
   }[kind];
   const n = await countSince(env, sql, user.id, now() - DAY);
   if (n >= limits[kind]) fail(429, fresh ? 'New accounts can only post a few times a day. Try again tomorrow.' : 'That\'s the limit for today. Try again tomorrow.');
@@ -1468,6 +1615,7 @@ async function adminUsers(env, user, url) {
   const q = clean(url.searchParams.get('q'), 60);
   const emailSearch = user.admin ? `OR u.email LIKE ?2 ESCAPE '\\'` : '';
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.github_login, u.email, u.github_id, u.role, u.is_admin, u.banned_at, u.banned_reason, u.created_at,
+      u.photo, u.heading, u.bio, u.social_url, u.site_url,
       (SELECT COUNT(*) FROM revisions r WHERE r.user_id = u.id) AS edits,
       (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id) AS comments,
       (SELECT COUNT(*) FROM apps a WHERE a.shared_by = u.id) AS started,
@@ -1480,6 +1628,7 @@ const userRow = (r, env, viewer) => ({
   id: r.id, name: r.name || r.github_login || 'no name yet', github_login: r.github_login || null,
   email: viewer.admin ? (r.email || null) : null, role: roleOf(r, env), banned: !!r.banned_at, banned_at: r.banned_at, banned_reason: r.banned_reason || '',
   created_at: r.created_at, edits: r.edits, comments: r.comments, started: r.started, reported: r.reported, me: r.id === viewer.id,
+  photo: photoOf(r), profile: profileOf(r),   // so moderators can see (and clear) a bad photo or bad words
 });
 
 async function adminMods(env, user) {
@@ -1547,13 +1696,28 @@ async function adminUser(req, env, user) {
   needMod(user);
   const b = await body(req);
   const id = Number(b.id), action = b.action;
-  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod'].includes(action)) fail(400, 'Bad request.');
+  if (!Number.isInteger(id) || !['ban', 'unban', 'make_mod', 'remove_mod', 'clear_photo', 'clear_profile'].includes(action)) fail(400, 'Bad request.');
   const t = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
   if (!t) fail(404, 'Not found.');
   if (t.id === user.id) fail(400, 'You can\'t do that to yourself.');
   const role = roleOf(t, env), name = t.name || t.github_login || `user ${t.id}`, reason = clean(b.reason, 160);
   if (role === 'admin') fail(403, 'Nobody can change the admin.');
   const stmts = [];
+  if (action === 'clear_photo' || action === 'clear_profile') {   // a bad photo or bad words: moderators clear them (logged)
+    if (role === 'moderator' && !user.admin) fail(403, 'Only the admin can clear a moderator\'s profile.');
+    if (action === 'clear_photo') {
+      if (!photoOf(t)) fail(409, 'No photo to clear.');
+      stmts.push(env.DB.prepare('UPDATE users SET photo = NULL, profile_at = ? WHERE id = ?').bind(now(), id));
+    } else {
+      if (!t.heading && !t.bio && !t.social_url && !t.site_url) fail(409, 'Nothing to clear.');
+      stmts.push(env.DB.prepare('UPDATE users SET heading = NULL, bio = NULL, social_url = NULL, site_url = NULL, profile_at = ? WHERE id = ?').bind(now(), id));
+    }
+    stmts.push(logStmt(env, user, action, 'user', id, reason ? `${name} · ${reason}` : name));
+    await env.DB.batch(stmts);
+    if (action === 'clear_photo') await dropPhoto(env, photoOf(t), id);
+    await dropPersonCache(env, id);
+    return json({ ok: true });
+  }
   if (action === 'ban' || action === 'unban') {
     if (role === 'moderator' && !user.admin) fail(403, 'Only the admin can ban or unban a moderator.');
     if (action === 'unban' && !user.admin && t.banned_by) {
@@ -1714,12 +1878,12 @@ async function scoreBuilders(env, period) {
   const { results } = await env.DB.prepare(
     `WITH v AS (${BOARD_VOTES}),
           c AS (SELECT app_id, SUM(n) AS n FROM clicks WHERE kind = 'out' AND day > ?2 GROUP BY app_id)
-     SELECT u.id, u.name, u.github_login, u.avatar_url, IFNULL(u.hide_people, 0) AS hide, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
+     SELECT u.id, u.name, u.github_login, u.avatar_url, u.photo, IFNULL(u.hide_people, 0) AS hide, a.name AS app, a.builder_avatar, COALESCE(v.n, 0) AS votes, COALESCE(c.n, 0) AS clicks
      FROM apps a JOIN users u ON u.id = a.claimed_by LEFT JOIN v ON v.app_id = a.id LEFT JOIN c ON c.app_id = a.id
      WHERE a.hidden = 0 AND u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed'`).bind(s.t, s.day).all();
   const m = new Map();
   for (const r of results) {
-    const b = m.get(r.id) || { id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url) || avatarOf(r.builder_avatar), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
+    const b = m.get(r.id) || { id: r.id, name: nameOf(r), avatar: picOf(r) || avatarOf(r.builder_avatar), hide: !!r.hide, apps: [], votes: 0, clicks: 0 };
     b.apps.push({ name: r.app, n: r.votes + r.clicks }); b.votes += r.votes; b.clicks += r.clicks;
     m.set(r.id, b);
   }
@@ -1737,10 +1901,10 @@ async function contribCounts(env, t, uid = null) {
                  WHERE r.created_at > ?1 AND ${COUNTED_EDIT} GROUP BY r.user_id),
           wk AS (SELECT v.added_by AS uid, COUNT(*) AS n FROM videos v JOIN apps a ON a.id = v.app_id AND a.hidden = 0
                  WHERE v.hidden = 0 AND v.created_at > ?1 GROUP BY v.added_by)
-     SELECT u.id, u.name, u.github_login, u.avatar_url, IFNULL(u.hide_people, 0) AS hide, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
+     SELECT u.id, u.name, u.github_login, u.avatar_url, u.photo, IFNULL(u.hide_people, 0) AS hide, COALESCE(ad.n, 0) AS added, COALESCE(ed.n, 0) AS edits, COALESCE(ed.pages, 0) AS pages, COALESCE(wk.n, 0) AS walks
      FROM users u LEFT JOIN ad ON ad.uid = u.id LEFT JOIN ed ON ed.uid = u.id LEFT JOIN wk ON wk.uid = u.id
      WHERE u.banned_at IS NULL AND IFNULL(u.role, '') != 'seed' AND (ad.n > 0 OR ed.n > 0 OR wk.n > 0) AND (?2 IS NULL OR u.id = ?2)`).bind(t, uid).all();
-  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, name: nameOf(r), avatar: avatarOf(r.avatar_url), hide: !!r.hide, added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
+  return results.filter(r => nameOf(r)).map(r => ({ id: r.id, name: nameOf(r), avatar: picOf(r), hide: !!r.hide, added: r.added, edits: r.edits, pages: r.pages, walks: r.walks }));
 }
 async function scoreContributors(env, period) {
   const rows = (await contribCounts(env, sinceOf(period).t)).map(({ pages, ...c }) => anon({ ...c, score: c.added + c.edits + c.walks }));
@@ -1796,8 +1960,8 @@ async function people(env) {
   const m = new Map(counts.filter(c => !c.hide).map(({ hide, ...c }) => [c.id, { ...c, built: [] }]));
   const missing = [...built.keys()].filter(id => !m.has(id));
   if (missing.length) {
-    const { results } = await env.DB.prepare(`SELECT id, name, github_login, avatar_url FROM users WHERE banned_at IS NULL AND IFNULL(role, '') != 'seed' AND IFNULL(hide_people, 0) = 0 AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
-    for (const u of results) if (nameOf(u)) m.set(u.id, { id: u.id, name: nameOf(u), avatar: avatarOf(u.avatar_url), added: 0, edits: 0, pages: 0, walks: 0, built: [] });
+    const { results } = await env.DB.prepare(`SELECT id, name, github_login, avatar_url, photo FROM users WHERE banned_at IS NULL AND IFNULL(role, '') != 'seed' AND IFNULL(hide_people, 0) = 0 AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(missing)).all();
+    for (const u of results) if (nameOf(u)) m.set(u.id, { id: u.id, name: nameOf(u), avatar: picOf(u), added: 0, edits: 0, pages: 0, walks: 0, built: [] });
   }
   for (const [id, b] of built) { const p = m.get(id); if (p) { p.built = b.apps; p.avatar = p.avatar || b.avatar; } }
   const list = [...m.values()].sort((a, b) => sortKey(a.name).localeCompare(sortKey(b.name)) || a.id - b.id);
@@ -1807,7 +1971,7 @@ async function people(env) {
 // One person. Banned, unknown, or nothing public = 404 (no account lookups through this page).
 const PUBLIC_LINK_KINDS = ['site', 'github', 'instagram'];
 async function personData(env, id) {
-  const u = await env.DB.prepare('SELECT id, name, github_login, avatar_url, banned_at, role, hide_people, created_at FROM users WHERE id = ?').bind(id).first();
+  const u = await env.DB.prepare('SELECT id, name, github_login, avatar_url, photo, heading, bio, social_url, site_url, banned_at, role, hide_people, created_at FROM users WHERE id = ?').bind(id).first();
   if (!u || u.banned_at || u.role === 'seed' || u.hide_people || !nameOf(u)) return null;   // the DJ AppShare seed account isn't a person; hidden by choice = 404 too
   const all = (await contribCounts(env, -1, u.id))[0] || { added: 0, edits: 0, walks: 0 };
   const APPCOLS = 'a.id, a.slug, a.name, a.tagline, a.status, a.category, a.shots, a.votes, a.source, a.downloads, a.stars, a.repo, a.website_url, a.download_url, a.builder_name, a.builder_line, a.builder_links, a.builder_avatar, a.claimed_by, a.created_at';
@@ -1816,7 +1980,8 @@ async function personData(env, id) {
     `SELECT ${APPCOLS}, CASE WHEN cu.id IS NOT NULL AND cu.banned_at IS NULL AND IFNULL(cu.role, '') != 'seed' AND IFNULL(cu.hide_people, 0) = 0 THEN a.claimed_by END AS builder_id,
             CASE WHEN IFNULL(cu.hide_people, 0) = 0 THEN COALESCE(cu.name, cu.github_login) END AS claimer
      FROM apps a LEFT JOIN users cu ON cu.id = a.claimed_by WHERE a.shared_by = ? AND a.hidden = 0 ORDER BY a.created_at DESC LIMIT 50`).bind(u.id).all();
-  if (!builtRows.length && !all.added && !all.edits && !all.walks) return null;
+  const hasProfile = !!(photoOf(u) || u.heading || u.bio);   // someone who filled in their profile has a page too
+  if (!builtRows.length && !all.added && !all.edits && !all.walks && !hasProfile) return null;
   const { results: revs } = await env.DB.prepare(
     `SELECT r.id, r.summary, r.fields, r.revert_of, r.created_at, a.slug, a.name FROM revisions r JOIN apps a ON a.id = r.app_id AND a.hidden = 0
      WHERE r.user_id = ? AND r.summary != 'Started the page' ORDER BY r.id DESC LIMIT 10`).bind(u.id).all();
@@ -1826,6 +1991,10 @@ async function personData(env, id) {
   const recent = [...edits, ...adds].sort((x, y) => y.at - x.at).slice(0, 10);
   const first = builtRows[0];
   const links = [];
+  // their own profile links first (site, then Facebook or Instagram), then what their claimed app's Built by box has
+  const prof = profileOf(u);
+  if (prof.site) links.push({ kind: 'site', url: prof.site });
+  if (prof.social) links.push({ kind: prof.social.kind, url: prof.social.url });
   if (first) for (const l of arr(first.builder_links)) if (PUBLIC_LINK_KINDS.includes(l.kind) && /^https:\/\//.test(l.url || '') && !links.some(x => x.kind === l.kind)) links.push({ kind: l.kind, url: l.url });
   if (u.github_login && !links.some(l => l.kind === 'github')) links.push({ kind: 'github', url: `https://github.com/${u.github_login}` });
   const outLink = a => a.source === 'github' && a.repo ? { kind: 'GitHub', url: `https://github.com/${a.repo}` } : (a.website_url ? { kind: 'Site', url: a.website_url } : null);
@@ -1833,8 +2002,8 @@ async function personData(env, id) {
     source: a.source, downloads: a.source === 'github' ? a.downloads : null, stars: a.source === 'github' ? a.stars : null });
   const builtSlugs = new Set(builtRows.map(a => a.slug));
   return {
-    id: u.id, name: nameOf(u), avatar: avatarOf(u.avatar_url) || (first && avatarOf(first.builder_avatar)), github_login: u.github_login || null,
-    line: first ? first.builder_line || null : null, links, since: u.created_at,
+    id: u.id, name: nameOf(u), avatar: picOf(u) || (first && avatarOf(first.builder_avatar)), github_login: u.github_login || null,
+    line: prof.heading || (first ? first.builder_line || null : null), bio: prof.bio || null, links, since: u.created_at,
     counts: { built: builtRows.length, added: all.added, edits: all.edits, walks: all.walks },
     built: builtRows.map(a => ({ ...card(a), out: outLink(a) })),
     added: addedRows.filter(a => !builtSlugs.has(a.slug)).map(a => ({ ...card(a), builder: a.builder_name || (a.builder_id ? a.claimer : null), builder_id: a.builder_id || null, added_at: a.created_at })),
@@ -2040,6 +2209,9 @@ async function route(req, env) {
   if (p === '/api/me' && m === 'GET') return json(meJson(user, env));
   if (p === '/api/me/name' && m === 'POST') return setName(req, env, user);
   if (p === '/api/me/hide' && m === 'POST') return setHidden(req, env, user);
+  if (p === '/api/me/profile' && m === 'POST') return saveProfile(req, env, user);
+  if (p === '/api/me/photo' && m === 'POST') return savePhoto(req, env, user);
+  if (p === '/api/me/photo/remove' && m === 'POST') return removePhoto(env, user);
   if (p === '/api/auth/email' && m === 'POST') return emailSignIn(req, env);
   if (p === '/api/auth/verify' && m === 'POST') return verifyPost(req, env);
   if (p === '/api/auth/github' && m === 'GET') return githubStart(req, env);

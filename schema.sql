@@ -7,6 +7,12 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   avatar_url TEXT,
   is_admin INTEGER NOT NULL DEFAULT 0,
+  photo TEXT,                         -- profile photo /img/<key>.jpg (square, metadata stripped; migrate-010)
+  heading TEXT,                       -- profile: one line, max 60
+  bio TEXT,                           -- profile: plain text, max 280
+  social_url TEXT,                    -- profile: one facebook.com OR instagram.com link
+  site_url TEXT,                      -- profile: website, https only
+  profile_at INTEGER,
   hide_people INTEGER NOT NULL DEFAULT 0, -- 1 = 'Hide me from People': not listed, no person page, 'someone' on the boards (migrate-009)
   role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'moderator' | 'user' | 'seed' (the DJ AppShare account that started imported pages; can't sign in)
   banned_at INTEGER,

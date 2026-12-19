@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261218hm2';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261218pr';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -83,7 +83,7 @@ const VIEWS = {
     $('#count').textContent = plural(r.users.length, 'person', 'people') + (q ? ` matching “${q}”` : '');
     return list(r.users.map(u => row(esc(u.name) + handle(u),
       `${u.role !== 'user' ? pill(u.role, 'ink') : ''} ${u.banned ? pill('banned', 'red') : ''} ${u.email ? esc(u.email) + ' · ' : ''}joined ${when(u.created_at)} · ${plural(u.edits, 'edit')} · ${plural(u.comments, 'comment')} · started ${u.started}${u.reported ? ` · ${plural(u.reported, 'report')} on their comments` : ''}`,
-      u.banned && u.banned_reason ? 'Ban reason: ' + esc(u.banned_reason) : '', userActs(u))), 'Nobody found.');
+      [u.banned && u.banned_reason ? 'Ban reason: ' + esc(u.banned_reason) : '', profileLine(u)].filter(Boolean).join('<br>'), userActs(u))), 'Nobody found.');
   },
   async mods() {
     const r = await api('/api/admin/mods');
@@ -105,16 +105,28 @@ const VIEWS = {
     const r = await api('/api/admin/log');
     $('#count').textContent = 'Last ' + plural(r.log.length, 'action');
     const WORD = { hide: 'hid', unhide: 'unhid', remove: 'removed', delete_comment: 'deleted a comment:', delete: 'deleted a comment:', lock: 'locked', unlock: 'unlocked',
-      revert: 'reverted', ban: 'banned', unban: 'unbanned', make_mod: 'made a moderator:', remove_mod: 'removed a moderator:', dismiss: 'cleared reports on', link_ok: 'marked the link fine:', edit_locked: 'edited a locked page:', remove_video: 'took off a walkthrough on' };
+      revert: 'reverted', ban: 'banned', unban: 'unbanned', make_mod: 'made a moderator:', remove_mod: 'removed a moderator:', dismiss: 'cleared reports on', link_ok: 'marked the link fine:', edit_locked: 'edited a locked page:', remove_video: 'took off a walkthrough on', clear_photo: 'cleared the photo of', clear_profile: 'cleared the profile text of' };
     return list(r.log.map(l => row(`${esc(l.who || 'someone')} ${esc(WORD[l.action] || l.action)} ${esc(l.detail || '')}`,
       `${pill(l.target_type)} ${when(l.created_at)}`, '', '')), 'No moderator actions yet.');
   },
 };
 
+// a person's profile, so a moderator can judge it (photo thumb, heading, bio, links)
+function profileLine(u) {
+  const p = u.profile || {};
+  const bits = [p.heading && `<b>${esc(p.heading)}</b>`, p.bio && esc(p.bio), p.social && esc(p.social.url), p.site && esc(p.site)].filter(Boolean);
+  if (!u.photo && !bits.length) return '';
+  return `${u.photo ? `<img class="aphoto" src="${esc(u.photo)}" alt="" width="28" height="28" loading="lazy"> ` : ''}Profile: ${bits.join(' · ') || '(photo only)'}`;
+}
 function userActs(u) {
   if (u.me || u.role === 'admin') return '';
   let h = '';
   if (u.role === 'user' || me.admin) h += u.banned ? btn('Unban', { u: u.id, ua: 'unban', name: u.name }) : btn('Ban', { u: u.id, ua: 'ban', name: u.name }, 'warnbtn');
+  if (u.role === 'user' || me.admin) {
+    if (u.photo) h += btn('Clear photo', { u: u.id, ua: 'clear_photo', name: u.name });
+    const p = u.profile || {};
+    if (p.heading || p.bio || p.social || p.site) h += btn('Clear profile text', { u: u.id, ua: 'clear_profile', name: u.name });
+  }
   if (me.admin && !u.banned) h += u.role === 'moderator' ? btn('Remove moderator', { u: u.id, ua: 'remove_mod', name: u.name }) : btn('Make moderator', { u: u.id, ua: 'make_mod', name: u.name });
   return h;
 }
@@ -135,7 +147,8 @@ async function refreshCounts() { try { counts = (await api('/api/admin/summary')
 const CONFIRM = {
   remove: 'Remove this page for good? Only the admin can bring it back.', delete: 'Delete this comment?', hide: 'Hide it from the site?',
   ban: n => `Ban ${n}? They can still read the site but can't post, edit, vote or report.`,
-  make_mod: n => `Make ${n} a moderator?`, remove_mod: n => `Remove ${n} as a moderator?`,
+  make_mod: n => `Make ${n} a moderator?`,
+  clear_photo: n => `Clear ${n}'s photo? It's deleted for good. They can upload a new one.`, clear_profile: n => `Clear ${n}'s heading, description and links?`, remove_mod: n => `Remove ${n} as a moderator?`,
 };
 
 (async () => {

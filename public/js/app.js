@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261218hm2';
-import { openEditor } from './edit.js?v=20261218hm2';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261218pr';
+import { openEditor } from './edit.js?v=20261218pr';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -7,7 +7,7 @@ const CONTACT = 'danny@wasound.com';
 
 const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
 const fmtDur = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
-const LINK_ICON = { site: ['globe', 'Site'], github: ['gh', 'GitHub'], instagram: ['ig', 'Instagram'] };
+const LINK_ICON = { site: ['globe', 'Site'], github: ['gh', 'GitHub'], instagram: ['ig', 'Instagram'], facebook: ['fb', 'Facebook'] };
 
 const SECTION_KEYS = { basics: ['name'], shots: ['shots'], about: ['about'], links: ['website_url'], builder: ['builder_line'], support: ['support_url'] };
 const SUPPORT_SITE = { 'buymeacoffee.com': 'Buy Me a Coffee', 'ko-fi.com': 'Ko-fi', 'github.com': 'GitHub Sponsors' };
@@ -146,8 +146,19 @@ function thread() {
 function builtBy() {
   const b = a.builder;
   const unclaimed = !a.claimed;
-  const ph = b.avatar ? `<span class="ph" aria-hidden="true"><img src="${esc(safeUrl(b.avatar))}" alt=""></span>` : `<span class="ph" aria-hidden="true">${esc(initials(b.name))}</span>`;
-  const links = (b.links || []).map(l => LINK_ICON[l.kind] ? `<a href="${esc(safeUrl(l.url))}" rel="noopener nofollow" target="_blank"><svg><use href="#${LINK_ICON[l.kind][0]}"/></svg>${LINK_ICON[l.kind][1]}</a>` : '').join('');
+  // the claimed builder's own profile (photo, heading, about, links) wins over the page's Built by fields
+  const pr = a.builder_profile || {};
+  // a claimed app shows the claimer's own name next to their photo; the page's builder name, if different, stays as a small "Listed as" line
+  const who = pr.name || b.name || 'Unknown';
+  const listed = pr.name && b.name && b.name.trim().toLowerCase() !== pr.name.trim().toLowerCase() ? b.name : '';
+  const pic = pr.photo || b.avatar;
+  const ph = pic ? `<span class="ph" aria-hidden="true"><img src="${esc(safeUrl(pic))}" alt=""></span>` : `<span class="ph" aria-hidden="true">${esc(initials(who))}</span>`;
+  const blinks = [...(b.links || [])];
+  if (pr.site && !blinks.some(l => l.kind === 'site')) blinks.unshift({ kind: 'site', url: pr.site });
+  if (pr.social && !blinks.some(l => l.kind === pr.social.kind)) blinks.push({ kind: pr.social.kind, url: pr.social.url });
+  const line = pr.heading || b.line;
+  const nm = pr.id ? `<a href="/people/${Number(pr.id)}">${esc(who)}</a>` : esc(who);
+  const links = blinks.map(l => LINK_ICON[l.kind] ? `<a href="${esc(safeUrl(l.url))}" rel="noopener nofollow" target="_blank"><svg><use href="#${LINK_ICON[l.kind][0]}"/></svg>${LINK_ICON[l.kind][1]}</a>` : '').join('');
   const note = a.source === 'github' ? 'From the GitHub repo owner' : 'Named by the person who shared it';
   let claim = '';
   if (unclaimed && a.can_claim) {
@@ -167,8 +178,9 @@ function builtBy() {
   const more = total > 5 ? ` and ${total - 5} more` : '';
   return `<section class="builtby" id="sec-builder" aria-label="Built by">
       <p class="lbl"><span class="lbltxt">Built by</span> ${unclaimed ? `<span class="unclaimed-note" style="display:inline">${note}</span>` : '<span class="claimed"><svg width="12" height="12"><use href="#check"/></svg>Claimed</span>'}<span class="lblr">${edBtn('builder')}</span></p>
-      <div class="who">${ph}<div><div class="nm">${esc(b.name || 'Unknown')}</div>${b.login && a.source === 'github' ? `<div style="font-size:13px;color:var(--ink-3)">@${esc(b.login)}</div>` : ''}</div></div>
-      ${b.line ? `<p class="line">${esc(b.line)}</p>` : '<div style="height:var(--s3)"></div>'}
+      <div class="who">${ph}<div><div class="nm">${nm}</div>${listed ? `<div class="listed">Listed as ${esc(listed)}</div>` : ''}${b.login && a.source === 'github' ? `<div style="font-size:13px;color:var(--ink-3)">@${esc(b.login)}</div>` : ''}</div></div>
+      ${line ? `<p class="line">${esc(line)}</p>` : '<div style="height:var(--s3)"></div>'}
+      ${pr.bio ? `<p class="line bbio">${esc(pr.bio)}</p>` : ''}
       ${links ? `<div class="links">${links}</div>` : ''}
       ${support()}
     </section>

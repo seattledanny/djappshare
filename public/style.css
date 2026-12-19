@@ -1122,3 +1122,40 @@ html[data-fun="on"] .intro h1::after { text-shadow: none; }
 /* Hide me from People (12/18 night): a hidden person shows as "someone": plain circle, no link */
 .avi.anon { color: var(--ink-2); font-family: var(--mono); }
 .rk .name.anon { color: var(--ink-2); font-weight: 600; }
+
+/* ===== Edit my profile (12/18 night) ===== */
+.pfphoto { display: flex; align-items: center; gap: var(--s4); margin: var(--s2) 0 var(--s4); }
+.pfprev { width: 72px; height: 72px; font-size: 22px; }
+.pfprev img { width: 100%; height: 100%; object-fit: cover; }
+.pfbtns { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.pfbtns .hint { flex-basis: 100%; }
+#profbox .count { display: block; text-align: right; margin-top: 4px; font-family: var(--mono); font-size: 12px; }
+#profbox textarea { resize: vertical; min-height: 96px; }
+.phero .pbio { white-space: pre-line; max-width: 60ch; color: var(--ink-2); }
+.phero .pedit { margin: var(--s3) 0 0; }
+.builtby .bbio { white-space: pre-line; color: var(--ink-2); margin-top: calc(-1 * var(--s2)); }
+.builtby .nm a { color: inherit; text-decoration: none; }
+.builtby .nm a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.aphoto { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; vertical-align: middle; border: 1px solid var(--line-2); }
+@media (max-width: 480px) {
+  .pfphoto { align-items: flex-start; }
+  .pfprev { width: 56px; height: 56px; font-size: 18px; }
+}
+/* the profile dialog is taller than a phone screen: it scrolls inside, Save always reachable */
+#profbox .dialog { max-height: calc(100vh - 2 * var(--s4)); max-height: calc(100dvh - 2 * var(--s4)); overflow: auto; overscroll-behavior: contain; }
+/* Sloane look pass (12/19) */
+#pfhint { font-size: 13px; line-height: 1.4; color: var(--ink-2); max-width: 32ch; }
+#profbox .pflinks { align-items: start; }   /* labels fit on one line now; start keeps both inputs level when an error shows under one */
+#profbox .formerr { color: var(--accent); font-size: 13px; font-weight: 600; margin: 6px 0 0; }
+#profbox .field .formerr { margin-top: 6px; }
+#profbox [aria-invalid="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+#profbox .pfrow { position: sticky; bottom: calc(-1 * var(--s5)); background: var(--card); padding: var(--s3) 0 var(--s5); margin: var(--s2) 0 calc(-1 * var(--s5)); }
+.builtby .listed { font-size: 13px; color: var(--ink-3); }
+.phero { align-items: start; }
+.phero .avi { margin-top: 6px; }
+/* rain: dialogs are solid panels over a darker backdrop; the person header gets the same soft halo as other page text */
+html[data-fun="on"] .scrim { background: rgb(0 0 0 / .62); }
+html[data-fun="on"] .scrim .dialog, html[data-fun="on"] #profbox .pfrow { background: rgb(40 40 40); }
+html[data-fun="on"] .phero { text-shadow: 0 0 6px var(--paper), 0 0 2px var(--paper); }
+.phero .plinks { column-gap: 16px; }   /* rain's tighter spacing scale left "@handle" touching "On DJ AppShare since" */
+#profbox .pfrow { border-top: 1px solid var(--line); box-shadow: 0 -8px 12px -8px rgb(0 0 0 / .35); }

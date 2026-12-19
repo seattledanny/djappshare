@@ -1,16 +1,17 @@
 // One person: who they are, apps built (claimed), apps added, recent edits. Nothing social: no follows, no follower counts.
-import { $, boot, esc, betaBadge, safeUrl, host, fmtDate, ago, UP, ghStats, intro } from './common.js?v=20261218hm2';
-import { who, personUrl, num, plural } from './lbrows.js?v=20261218hm2';
+import { $, boot, esc, betaBadge, safeUrl, host, fmtDate, ago, UP, ghStats, intro, openProfile } from './common.js?v=20261218pr';
+import { who, personUrl, num, plural } from './lbrows.js?v=20261218pr';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 let d;
 try { d = JSON.parse($('#data').textContent).person; } catch { d = null; }
-const ICON = { site: 'globe', github: 'gh', instagram: 'ig' };
+const ICON = { site: 'globe', github: 'gh', instagram: 'ig', facebook: 'fb' };
 function linkText(l) {
   try {
     const u = new URL(l.url);
     if (l.kind === 'github') return u.pathname.split('/')[1] || 'GitHub';
     if (l.kind === 'instagram') return '@' + (u.pathname.split('/')[1] || 'instagram');
+    if (l.kind === 'facebook') return 'Facebook';
     return host(l.url);
   } catch { return l.kind; }
 }
@@ -40,7 +41,16 @@ function editRow(e) {
   return `<li><svg aria-hidden="true"><use href="#pen"/></svg><span>Edited ${app}${e.what.length ? ': ' + esc(e.what.join(', ')) : ''}<small>${when(e.at)} · ${change}</small></span></li>`;
 }
 
-boot();
+const ready = boot();
+// your own page: an Edit profile button (reloads after a save so the page shows the new profile)
+ready.then(m => {
+  const me = m && m.user;
+  if (!d || !me || me.id !== d.id) return;
+  const h = document.querySelector('.phero > div');
+  if (h) h.insertAdjacentHTML('beforeend', '<p class="pedit"><button class="btn" type="button" id="peditbtn">Edit profile</button></p>');
+  document.getElementById('peditbtn')?.addEventListener('click', () => openProfile());
+  document.addEventListener('profile-saved', () => location.reload());
+});
 document.body.insertAdjacentHTML('afterbegin', `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="plus" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.7" d="M8 2.5v11M2.5 8h11"/></symbol></svg>`);
 if (!d) $('#main').innerHTML = '<p class="lbempty">This person isn’t here.</p>';
 else {
@@ -56,6 +66,7 @@ else {
       <div>
         <h1>${esc(d.name)}</h1>
         ${d.line ? `<p>${esc(d.line)}</p>` : ''}
+        ${d.bio ? `<p class="pbio">${esc(d.bio)}</p>` : ''}
         <div class="plinks">${links}${d.since ? `<span class="since">On DJ AppShare since ${MON[since.getUTCMonth()]} ${since.getUTCFullYear()}</span>` : ''}</div>
         ${chips ? `<div class="facts3">${chips}</div>` : ''}
       </div>

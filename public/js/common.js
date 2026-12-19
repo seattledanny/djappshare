@@ -105,6 +105,7 @@ export function reveal(el) {
 export const ICONS = `<svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <symbol id="gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
 <symbol id="globe" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2 2.8 4.2 2.8 6.5S10 12.5 8 14.5M8 1.5C6 3.5 5.2 5.7 5.2 8S6 12.5 8 14.5"/></g></symbol>
+<symbol id="fb" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M9.6 14.5V9.2h2l.3-2.3H9.6V5.5c0-.7.3-1.1 1.1-1.1h1.3V2.3a16 16 0 0 0-1.8-.1c-1.8 0-3 1.1-3 3.1v1.6H5.2v2.3h2v5.3"/></symbol>
 <symbol id="ig" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.7" y="1.7" width="12.6" height="12.6" rx="3.6"/><circle cx="8" cy="8" r="3"/></g><circle cx="11.9" cy="4.1" r=".9" fill="currentColor"/></symbol>
 <symbol id="branch" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="3.5" r="1.7"/><circle cx="4.5" cy="12.5" r="1.7"/><circle cx="11.5" cy="5.5" r="1.7"/><path d="M4.5 5.2v5.6M11.5 7.2c0 2.6-2.4 3-7 3.6"/></g></symbol>
 <symbol id="warn" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.8 15 14H1z" stroke-linejoin="round"/><path d="M8 6.3v3.6M8 11.6v.4"/></g></symbol>
@@ -167,6 +168,7 @@ function renderWho() {
       ${u.github_login || !state.me.github ? '' : '<a href="/api/auth/github?next=' + encodeURIComponent(location.pathname) + '">Connect GitHub</a>'}
       ${u.mod ? '<a href="/admin">Back end</a>' : ''}
       ${u.banned ? '<small>Your account is read-only.</small>' : ''}
+      <button type="button" data-act="profile">Edit profile</button>
       <button type="button" data-act="name">Change name</button>
       <button type="button" data-act="hide" aria-pressed="${!!u.hidden}">${u.hidden ? 'Show me in People' : 'Hide me from People'}</button>
       <button type="button" data-act="out">Sign out</button>
@@ -177,6 +179,7 @@ function renderWho() {
   if (!menuCloser) { menuCloser = () => { const p = $('#who .pop'), b = $('#who > button'); if (p) p.hidden = true; if (b) b.setAttribute('aria-expanded', 'false'); }; document.addEventListener('click', menuCloser); }
   pop.querySelector('[data-act="out"]').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => { }); location.reload(); };
   pop.querySelector('[data-act="name"]').onclick = () => openName(true);
+  pop.querySelector('[data-act="profile"]').onclick = () => openProfile();
   // Hide me from People (Danny 12/18): off People, no person page, "someone" on the boards
   pop.querySelector('[data-act="hide"]').onclick = async () => {
     try {
@@ -298,6 +301,120 @@ function wireName() {
       closeDialog(nb); renderWho(); toast('Saved.');
       document.dispatchEvent(new CustomEvent('named'));
     } catch (x) { $('#nmerr').textContent = x.message; }
+  };
+}
+
+
+// ---------- Edit profile (Danny 12/18) ----------
+// Photo: cropped to a square from the middle and shrunk to 256 px here, sent as a JPEG (the server strips any
+// metadata again). Heading 60, description 280, one Facebook OR Instagram link, a website (https).
+const PROFILE_BOX = `<div class="scrim" id="profbox" hidden>
+  <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="pft" novalidate>
+    <h2 id="pft">Edit profile</h2>
+    <p>Shows on your page in People and in the Built by box of apps you claimed. Everything is optional.</p>
+    <div class="pfphoto">
+      <span class="avi pfprev" id="pfprev" aria-hidden="true"></span>
+      <div class="pfbtns">
+        <button class="btn" type="button" id="pfpick">Choose a photo</button>
+        <button class="linkbtn" type="button" id="pfclear">Remove photo</button>
+        <input type="file" id="pffile" accept="image/jpeg,image/png,image/webp" hidden>
+        <span class="hint" id="pfhint">Cropped to a square. Camera and location data removed.</span>
+      </div>
+    </div>
+    <div class="field"><label for="pfhead">Heading <span class="hint">optional</span></label>
+      <input id="pfhead" maxlength="60" placeholder="Wedding DJ in Seattle. I build tools for my gigs.">
+      <span class="hint count" data-for="pfhead"></span></div>
+    <div class="field"><label for="pfbio">About you <span class="hint">optional</span></label>
+      <textarea id="pfbio" rows="4" maxlength="280" placeholder="A few lines: what you play, what you build, what you're into."></textarea>
+      <span class="hint count" data-for="pfbio"></span></div>
+    <div class="pair pflinks">
+      <div class="field"><label for="pfsocial">Facebook / Instagram</label><input id="pfsocial" type="url" inputmode="url" placeholder="https://instagram.com/yourname"></div>
+      <div class="field"><label for="pfsite">Website</label><input id="pfsite" type="url" inputmode="url" placeholder="https://"></div>
+    </div>
+    <p class="formerr" id="pferr"></p>
+    <div class="row pfrow"><button class="btn" type="button" id="pfcancel">Cancel</button><button class="btn primary" type="submit" id="pfsave">Save</button></div>
+  </form>
+</div>`;
+let pf = null;   // pf.photo: undefined = unchanged, Blob = new photo, null = take it off
+function pfPreview(src) {
+  const el = $('#pfprev'), u = state.me.user;
+  el.innerHTML = src ? `<img src="${esc(src)}" alt="">` : esc((u.name || '?').replace(/^dj\s+/i, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?');
+  el.classList.toggle('pic', !!src);
+  $('#pfclear').hidden = !src;
+}
+// show a save error under the field it's about (red border, read out by screen readers)
+const pfFieldFor = m => /website/i.test(m) ? 'pfsite' : /facebook|instagram/i.test(m) ? 'pfsocial' : /heading/i.test(m) ? 'pfhead' : /description/i.test(m) ? 'pfbio' : null;
+function pfMark(id, msg) {
+  const err = $('#pferr');
+  for (const el of document.querySelectorAll('#profbox [aria-invalid]')) { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); }
+  err.textContent = msg;
+  const f = id && $('#' + id);
+  if (f && msg) { f.setAttribute('aria-invalid', 'true'); f.setAttribute('aria-describedby', 'pferr'); f.closest('.field').append(err); f.focus(); }
+  else $('#profbox .pfrow').before(err);
+}
+function pfCount() {
+  for (const c of document.querySelectorAll('#profbox .count')) { const f = document.getElementById(c.dataset.for); c.textContent = `${f.value.length} / ${f.maxLength}`; }
+}
+// square crop from the middle, max 256 px, JPEG. A canvas re-encode drops every metadata block.
+async function squarePhoto(file) {
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch {
+    img = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = r.result; }; r.onerror = no; r.readAsDataURL(file); })
+      .catch(() => null);
+  }
+  if (!img) throw new Error('We can’t read that picture. Try a JPG or PNG.');
+  const w = img.width, h = img.height, side = Math.min(w, h);
+  if (side < 64) throw new Error('That picture is too small. Use one at least 64 pixels wide.');
+  const out = Math.min(256, side), c = document.createElement('canvas'); c.width = c.height = out;
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.fillStyle = '#fff'; x.fillRect(0, 0, out, out);
+  x.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, out, out);
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.86));
+  if (!blob) throw new Error('We can’t read that picture. Try a JPG or PNG.');
+  return { blob, url: c.toDataURL('image/jpeg', 0.86) };
+}
+export function openProfile() {
+  if (!requireUser()) return;
+  if (!$('#profbox')) { document.body.insertAdjacentHTML('beforeend', PROFILE_BOX); wireProfile(); }
+  const p = state.me.user.profile || {};
+  pf = { photo: undefined };
+  $('#pfhead').value = p.heading || ''; $('#pfbio').value = p.bio || ''; $('#pfsocial').value = p.social_url || ''; $('#pfsite').value = p.site_url || '';
+  pfMark(null, ''); $('#pfhint').textContent = 'Cropped to a square. Camera and location data removed.';
+  pfPreview(p.photo); pfCount();
+  openDialog($('#profbox'));
+}
+function wireProfile() {
+  const box = $('#profbox');
+  wireDialog(box);
+  $('#pfcancel').onclick = () => closeDialog(box);
+  $('#pfpick').onclick = () => $('#pffile').click();
+  $('#pfclear').onclick = () => { pf.photo = null; pfPreview(null); $('#pfpick').focus(); };
+  $('#pffile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    pfMark(null, '');
+    if (f.size > 20 * 1024 * 1024) { pfMark(null, 'That picture is over 20 MB.'); return; }
+    try { const r = await squarePhoto(f); pf.photo = r.blob; pfPreview(r.url); $('#pfhint').textContent = 'New photo. Press Save to keep it.'; }
+    catch (x) { pfMark(null, x.message); }
+  };
+  for (const id of ['pfhead', 'pfbio']) $('#' + id).addEventListener('input', pfCount);
+  for (const id of ['pfhead', 'pfbio', 'pfsocial', 'pfsite']) $('#' + id).addEventListener('input', e => { if (e.target.hasAttribute('aria-invalid')) pfMark(null, ''); });
+  box.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const btn = $('#pfsave'); btn.disabled = true; pfMark(null, '');
+    try {
+      const u = state.me.user, p = { ...(u.profile || {}) };
+      if (pf.photo) { const fd = new FormData(); fd.append('file', pf.photo, 'photo.jpg'); p.photo = (await api('/api/me/photo', { method: 'POST', body: fd })).photo; }
+      else if (pf.photo === null && p.photo) { await api('/api/me/photo/remove', { method: 'POST', body: {} }); p.photo = null; }
+      pf.photo = undefined;
+      u.profile = { ...(u.profile || {}), photo: p.photo || null };   // the photo step is done even if the text save below fails
+      const r = await api('/api/me/profile', { method: 'POST', body: { heading: $('#pfhead').value, bio: $('#pfbio').value, social_url: $('#pfsocial').value, site_url: $('#pfsite').value } });
+      u.profile = { ...r.profile, photo: p.photo || null };
+      closeDialog(box);
+      toast('Saved. Your page shows it now; the boards catch up within 5 minutes.');
+      document.dispatchEvent(new CustomEvent('profile-saved'));
+    } catch (x) { pfMark(pfFieldFor(x.message), x.message); }
+    finally { btn.disabled = false; }
   };
 }
 

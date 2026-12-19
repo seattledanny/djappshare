@@ -1,5 +1,5 @@
 // DJ AppShare — Leaderboard + People shared bits (12/18): rows, initials circles, period switch, URL state.
-import { esc, betaBadge, plural, ghStats } from './common.js?v=20261218hm2';
+import { esc, betaBadge, plural, ghStats } from './common.js?v=20261218pr';
 
 export const PERIODS = [['week', 'This week'], ['month', 'This month'], ['all', 'All time']];
 export const PERIOD_WORDS = { week: 'this week', month: 'this month', all: 'all time' };
