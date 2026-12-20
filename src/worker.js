@@ -1489,7 +1489,7 @@ function cleanJpeg(b) {
 // Photo rules (Danny 12/19): new photos show at once (no approval). Once a moderator clears someone's photo they
 // can't upload another until a moderator allows it again (users.photo_locked, migrate-011). The cleared photo is
 // moved to a private R2 key (cleared/<key>, never served) and the cron deletes it for good after 30 days.
-const PHOTO_LOCKED = 'A moderator took down your photo, so you can\'t add a new one for now. Email danny@wasound.com if you think this is a mistake.';
+const PHOTO_LOCKED = 'A moderator took down your photo, so you can\'t add a new one for now.';
 const CLEARED_KEEP_DAYS = 30;
 async function savePhoto(req, env, user) {
   needUser(user);
@@ -2434,7 +2434,7 @@ async function serveImage(env, key) {
 // Roles: admin (Danny, one) > moderator > user. Every API under /api/admin/ is moderator-only (checked in the router
 // AND in each function). Adding or removing moderators is admin-only. Every moderator action goes in mod_log.
 const LOCKED = 'A moderator locked this page from edits. Leave a comment if something needs fixing.';
-const BANNED = 'Your account can\'t post or edit right now. Email danny@wasound.com if you think this is a mistake.';
+const BANNED = 'Your account can\'t post or edit right now.';
 const needMod = u => { if (!u || !u.mod || u.banned) fail(403, 'Moderators only.'); return u; };
 const needAdmin = u => { if (!u || !u.admin) fail(403, 'Only the admin can do that.'); return u; };
 const logStmt = (env, user, action, type, id, detail = '') => env.DB.prepare(

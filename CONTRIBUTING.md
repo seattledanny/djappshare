@@ -43,7 +43,7 @@ Follow the quick start in the [README](README.md#quick-start-run-your-own-copy).
 
 ## Found a security problem?
 
-Please email danny@wasound.com instead of opening a public issue.
+Please use the private **Report a vulnerability** button on the repo's Security tab instead of opening a public issue.
 
 ## Adding your app?
 

@@ -76,7 +76,7 @@ Upgrading an older database: run the `seed/migrate-*.sql` files you haven't run 
 
 ## Contributing
 
-Fork it, run it, make it better, send a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) and [GOOD-FIRST-ISSUES.md](GOOD-FIRST-ISSUES.md). Danny reviews every pull request; nothing goes live without him. Questions: danny@wasound.com.
+Fork it, run it, make it better, send a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) and [GOOD-FIRST-ISSUES.md](GOOD-FIRST-ISSUES.md). Danny reviews every pull request; nothing goes live without him. Questions: open an issue.
 
 ## License
 
