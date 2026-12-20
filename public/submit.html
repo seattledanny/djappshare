@@ -6,12 +6,12 @@
 <title>Share an app — DJ AppShare</title>
 <meta name="robots" content="noindex">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<script src="/js/theme.js?v=20261219fk"></script>
+<script src="/js/theme.js?v=20261220sc"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/style.css?v=20261219fk">
-<script type="module" src="/js/submit.js?v=20261219fk"></script>
+<link rel="stylesheet" href="/style.css?v=20261220sc">
+<script type="module" src="/js/submit.js?v=20261220sc"></script>
 </head>
 <body>
 <header class="top"></header>
@@ -22,8 +22,8 @@
     <p id="intro">Something you built, or something you found and love. It goes live right away. We link to it, we don't host it.</p>
 
     <div class="notclaim" id="notclaim">
-      <div><b>Sharing an app isn't claiming you built it.</b>
-      <span>You get a small "Started by" credit. The builder gets the big credit, and can claim the page later.</span></div>
+      <div><b>Built it yourself? Tick "I am the builder" below.</b>
+      <span>Found it and love it? Share it anyway. You get a small "Started by" credit, and the builder can claim the page later.</span></div>
     </div>
 
     <div class="signed" id="signed"></div>
@@ -171,6 +171,15 @@
             <input id="tagin" maxlength="24" placeholder="Add a tag" autocomplete="off">
           </div>
         </div>
+      </div>
+
+      <div class="field">
+        <label class="ibuilt" for="ibuilt">
+          <input type="checkbox" id="ibuilt">
+          <span><b>I am the builder</b>
+          <span class="sub" id="ibuiltsub">You made this app. You get the builder badge on the page and on your profile.</span></span>
+        </label>
+        <p class="ibuiltmsg" id="ibuiltmsg" role="status" hidden></p>
       </div>
 
       <div class="submitbar">

@@ -6,7 +6,8 @@ Live at **https://www.djappshare.org**.
 - Anyone signed in can add an app or edit a page. Every edit is kept; any version can be restored.
 - Apps are not hosted here. Each page links out to the maker's GitHub or website.
 - Up-votes, comments, videos, reports. Three reports hide a page until a moderator looks.
-- Builders can claim their page (GitHub apps by repo owner) and lock their own links.
+- Builders claim their own page, no email needed: tick "I am the builder" when sharing, or tap Claim on the page.
+  GitHub apps need the repo owner's GitHub sign-in; website apps are claimed on trust, and moderators can take a wrong claim off.
 - Moderators handle reports, hide pages, lock pages, revert edits and ban accounts. Every action is logged.
 
 ## Stack

@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261219fk';
+import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261220sc';
 
 const qs = new URLSearchParams(location.search);
 const editSlug = qs.get('edit');
@@ -27,6 +27,7 @@ function setSrc(next) {
   document.body.classList.toggle('web', src === 'website');
   $('#pick-gh').setAttribute('aria-pressed', String(src === 'github'));
   $('#pick-web').setAttribute('aria-pressed', String(src === 'website'));
+  if ($('#ibuiltmsg')) builderCheck();
   preview();
 }
 
@@ -106,6 +107,7 @@ function fillGh(info) {
   const card = $('#ghcard');
   card.hidden = false; $('#found').hidden = false;
   reveal(card); stagger($$('.field', card), { step: 45 });
+  builderCheck();
   preview();
 }
 
@@ -212,6 +214,30 @@ async function doWebFetch() {
   btn.disabled = false; btn.textContent = 'Fetch'; webBusy = false;
 }
 
+// "I am the builder" (Danny 12/20). Website apps: ticked = yours on trust. GitHub apps: only the repo owner's GitHub
+// sign-in can claim (the server checks the GitHub id); the owner is ticked for them, anyone else is told plainly.
+const ghLogin = () => (state.me.user && state.me.user.github_login || '').toLowerCase();
+const ghIsOwner = () => !!gh && !!gh.builder && !!gh.builder.login && ghLogin() === gh.builder.login.toLowerCase();
+function builderCheck() {
+  const box = $('#ibuilt'), msg = $('#ibuiltmsg');
+  let html = '', no = false;
+  if (src === 'github' && gh && ghIsOwner()) {
+    box.checked = true;
+    html = `You own <b>${esc(gh.repo)}</b> on GitHub, so it's yours as soon as you post.`;
+  } else if (src === 'github' && box.checked) {
+    no = true;
+    const login = gh && gh.builder && gh.builder.login;
+    const link = `/api/auth/github?next=${encodeURIComponent('/submit')}`;
+    html = !login
+      ? `GitHub apps are claimed with the GitHub account that owns the repo. Tap Fetch first, then ${state.me.github ? `<a href="${link}">sign in with GitHub</a>` : 'sign in with GitHub'} as the owner.`
+      : `Only the GitHub account <b>${esc(login)}</b> can say they built this. ${state.me.github ? `<a href="${link}">Sign in with GitHub as ${esc(login)}</a>` : `Sign in with GitHub as ${esc(login)}`} first (the form starts over), or untick this to share it anyway.`;
+  } else if (src === 'website' && box.checked) {
+    html = 'You get the builder badge as soon as you post. If it\'s not yours, a moderator will take it off.';
+  }
+  msg.innerHTML = html; msg.hidden = !html; msg.classList.toggle('no', no);
+  return !no;
+}
+
 function signedLine() {
   const u = state.me.user;
   $('#signed').innerHTML = u ? `Posting as <b>${esc(u.name || '…')}</b>` : 'You\'ll need to <a href="#signin">sign in</a> to post. Browsing is open.';
@@ -222,7 +248,7 @@ async function submit(e) {
   $('#posterr').textContent = '';
   if (!requireUser()) return;
   const v = values();
-  const payload = { ...v, source: src, category: $('#cat').value, tags, pricing: picked('pricing'), platforms: picked('platforms'), status: radioValue($('#status')) || 'released' };
+  const payload = { ...v, source: src, category: $('#cat').value, tags, pricing: picked('pricing'), platforms: picked('platforms'), status: radioValue($('#status')) || 'released', i_built: $('#ibuilt').checked };
   if (src === 'github') {
     if (!gh) { $('#posterr').textContent = 'Paste the repo link and tap Fetch first.'; return; }
     payload.repo = gh.repo;
@@ -235,6 +261,7 @@ async function submit(e) {
   if (!payload.platforms.length) miss.push('Runs on');
   if (!payload.category) miss.push('category');
   if (miss.length) { $('#posterr').textContent = 'Still needed: ' + miss.join(', ') + '.'; return; }
+  if (!builderCheck()) { $('#posterr').textContent = 'Untick "I am the builder", or sign in with the GitHub account that owns the repo.'; $('#ibuilt').focus(); return; }
   const btn = $('#post'); btn.disabled = true; const label = btn.textContent; btn.textContent = 'Posting…';
   try {
     const r = await api('/api/apps', { method: 'POST', body: payload });
@@ -288,6 +315,7 @@ function wire() {
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); uploadFiles(e.dataTransfer.files); });
   $('#pvs').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { const [out] = webShots.splice(+b.dataset.rm, 1); webFetched = webFetched.filter(u => u !== out); renderWebShots(); } });
   $('#form').addEventListener('submit', submit);
+  $('#ibuilt').addEventListener('change', () => { $('#posterr').textContent = ''; builderCheck(); });
   document.addEventListener('named', signedLine);
 }
 

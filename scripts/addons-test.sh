@@ -21,7 +21,7 @@ click() { curl -s -H "$O" -H 'content-type: application/json' -H "cf-connecting-
 sqlx() { local r; r=$(curl -s -H "$O" -H 'content-type: application/json' -H "x-dev-sql: ${DEV_SQL_KEY:-}" -X POST "$B/api/dev/sql" -d "$(python3 -c 'import json,sys;print(json.dumps({"sql":sys.argv[1]}))' "$1")"); echo "$r" | grep -q '"ok":true' || echo "  (test setup SQL failed: $r)" >&2; }
 
 for u in boss user1 bld; do signin $u; done
-# bld = the claimed builder of dictat8 (website app, claimed by hand like Danny does for website builders)
+# bld = the claimed builder of dictat8 (website app; set straight in the DB here, the same as a self-claim)
 sqlx "UPDATE apps SET claimed_by = (SELECT id FROM users WHERE email = 'bld@example.com') WHERE slug = 'dictat8'"
 
 echo "Step 1 of 3: Support link (builder only, three sites, links only)"

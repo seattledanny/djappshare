@@ -1686,16 +1686,18 @@ async function appDetail(env, user, slug) {
      FROM videos v LEFT JOIN users u ON u.id = v.added_by WHERE v.app_id = ? AND v.hidden = 0 ORDER BY v.pinned DESC, v.created_at ASC`
   ).bind(a.id).all();
   const comments = cm.results.map(c => ({ id: c.id, parent_id: c.parent_id, body: c.body, created_at: c.created_at, who: c.who || 'someone', builder: !!a.claimed_by && c.user_id === a.claimed_by, mine: !!user && user.id === c.user_id }));
-  const canClaim = !a.claimed_by && a.source === 'github' && !!a.builder_login;
-  const isOwner = !!user && !!user.github_id && !!a.builder_github_id && Number(user.github_id) === Number(a.builder_github_id);
+  // Self-claim (Danny 12/20): website apps = anyone signed in says "I built this"; GitHub apps = the repo owner's GitHub sign-in.
+  const canClaim = !a.claimed_by && !a.hidden && (a.source === 'website' ? !a.locked || !!(user && user.mod) : !!a.builder_login);
+  const isOwner = ghOwner(user, a);
   const builderish = isBuilderOf(user, a);
   // wiki: anyone signed in can remove a walkthrough; the builder's pinned one is builder-only
   const videos = vd.results.map(({ added_by, ...v }) => ({ ...v, removable: !!user && (!v.pinned || builderish) }));
   const wiki = await wikiInfo(env, a);
   const clicks = await clickCounts(env, a.id, builderish);
-  let builder_profile = null;
+  let builder_profile = null, canUnclaim = false;
   if (a.claimed_by) {
-    const cu = await env.DB.prepare(`SELECT ${WHO_COLS}, u.heading, u.bio, u.social_url, u.site_url, u.banned_at, u.role, u.hide_people FROM users u WHERE u.id = ?`).bind(a.claimed_by).first();
+    const cu = await env.DB.prepare(`SELECT ${WHO_COLS}, u.heading, u.bio, u.social_url, u.site_url, u.banned_at, u.role, u.hide_people, u.email, u.github_id FROM users u WHERE u.id = ?`).bind(a.claimed_by).first();
+    canUnclaim = mayUnclaim(env, user, a, cu);
     if (cu && !cu.banned_at && cu.role !== 'seed' && !cu.hide_people) builder_profile = { id: cu.id, username: cu.username || null, name: nameOf(cu), photo: picOf(cu), ...profileOf(cu) };
     if (cu && autoOff(cu)) a.builder_avatar = null;   // their photo switch also covers the GitHub picture on the page
   }
@@ -1703,7 +1705,7 @@ async function appDetail(env, user, slug) {
     builder_profile,
     clicks,
     voted, comments_list: comments, videos, can_remove: await canRemove(env, user, a), can_claim: canClaim, is_owner: isOwner,
-    is_builder: !!user && user.id === a.claimed_by, locked: builderish ? [] : lockedFor(user, a), ...wiki,
+    is_builder: !!user && user.id === a.claimed_by, can_unclaim: canUnclaim, locked: builderish ? [] : lockedFor(user, a), ...wiki,
   });
 }
 
@@ -1711,11 +1713,11 @@ async function wikiInfo(env, a) {
   const [list, top] = await env.DB.batch([
     env.DB.prepare(
       `SELECT r.user_id, COALESCE(u.name, u.username, u.github_login) AS who, COUNT(*) AS n, MIN(r.created_at) AS first
-       FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ? AND r.user_id != ? GROUP BY r.user_id ORDER BY first ASC LIMIT 20`
+       FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ? AND r.user_id != ? AND ${NOT_CLAIM_LINE} GROUP BY r.user_id ORDER BY first ASC LIMIT 20`
     ).bind(a.id, a.shared_by),
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM revisions WHERE app_id = ?1) AS total,
-              (SELECT COUNT(DISTINCT user_id) FROM revisions WHERE app_id = ?1 AND user_id != ?2) AS people,
+              (SELECT COUNT(DISTINCT user_id) FROM revisions r WHERE app_id = ?1 AND user_id != ?2 AND ${NOT_CLAIM_LINE}) AS people,
               r.id, r.created_at, COALESCE(u.name, u.username, u.github_login) AS who
        FROM revisions r LEFT JOIN users u ON u.id = r.user_id WHERE r.app_id = ?1 ORDER BY r.id DESC LIMIT 1`
     ).bind(a.id, a.shared_by),
@@ -1832,9 +1834,12 @@ async function createApp(req, env, user) {
   }
   let slug = slugify(f.name);
   if (await env.DB.prepare('SELECT 1 FROM apps WHERE slug = ?').bind(slug).first()) slug = `${slug}-${randomToken(3)}`;
-  // A GitHub sign-in that owns the repo is the builder: claim right away.
-  // Website apps are never auto-claimed (builders email Danny).
-  const claimed = f.source === 'github' && user.github_id && f.builder_github_id && Number(user.github_id) === Number(f.builder_github_id) ? user.id : null;
+  // Who's the builder (Danny 12/20): a GitHub sign-in that owns the repo is the builder, claimed right away (as before).
+  // "I am the builder" ticked: website apps = claimed on trust; GitHub apps need that owner's GitHub sign-in (else nothing posts).
+  const iBuilt = b.i_built === true;
+  const owner = f.source === 'github' && ghOwner(user, f);
+  if (iBuilt && f.source === 'github' && !owner) fail(403, ghClaimMsg(f.builder_login));
+  const claimed = owner || (iBuilt && f.source === 'website') ? user.id : null;
   const t = now();
   const row = await env.DB.prepare(`INSERT INTO apps (slug, name, tagline, about, source, repo, website_url, download_url, stars, release_tag, release_date, license, repo_updated,
       category, tags, pricing, platforms, shots, builder_name, builder_login, builder_avatar, builder_line, builder_links, claimed_by, shared_by, created_at, updated_at, builder_github_id, status)
@@ -2083,19 +2088,84 @@ async function vote(env, user, slug) {
   return json({ voted, votes: n });
 }
 
+// Self-claim (Danny 12/20). No email, no Danny step.
+// GitHub apps: only the repo owner's GitHub sign-in, matched by GitHub id (a page with no id yet asks GitHub for it).
+// Website apps: anyone signed in can say they built it (trust based); moderators can take it back off (unclaim below).
+const CLAIMED = 'Claimed the page as the builder', GAVE_UP = 'Gave up the builder claim', UNCLAIMED = 'Removed the builder';
+const ghOwner = (user, a) => !!user && !!user.github_id && !!a.builder_github_id && Number(user.github_id) === Number(a.builder_github_id);
+const ghClaimMsg = login => login
+  ? `Only the GitHub account ${login} can say they built this. Sign in with GitHub as ${login} first, or untick "I am the builder" to share it anyway.`
+  : 'We don\'t know who owns this repo, so nobody can claim it yet. Untick "I am the builder" to share it anyway.';
+// Taking the builder off: the builder themself, or a moderator. Only the admin can take an admin's claim off.
+// claim / unclaim lines in a page's history aren't edits: not contributors, not counted, not in "recent edits"
+const NOT_CLAIM_LINE = `r.summary NOT IN ('${CLAIMED}', '${GAVE_UP}', '${UNCLAIMED}')`;
+const mayUnclaim = (env, user, a, cu) => !!user && !!a.claimed_by && (user.id === a.claimed_by || (user.mod && (user.admin || !isAdmin(cu, env))));
+
 async function claim(env, user, slug) {
   needUser(user);
+  if (!user.username) fail(400, 'Pick a username first.');
   const a = await getAppRow(env, slug);
   if (!a || a.hidden) fail(404, 'Not found.');
   if (a.claimed_by) fail(409, 'This app is already claimed.');
-  if (a.source !== 'github' || !a.builder_login) fail(400, 'Website apps: email Danny to claim.');
-  if (!user.github_id) fail(403, 'Sign in with GitHub to claim.');
-  if (!a.builder_github_id || Number(user.github_id) !== Number(a.builder_github_id)) fail(403, `Only the GitHub account ${a.builder_login} can claim this.`);
-  const done = await env.DB.prepare('UPDATE apps SET claimed_by = ?, updated_at = ? WHERE id = ? AND claimed_by IS NULL').bind(user.id, now(), a.id).run();
+  if (a.source === 'github') {
+    if (!a.builder_login) fail(400, 'We don\'t know who owns this repo, so it can\'t be claimed yet.');
+    if (!user.github_id) fail(403, `Sign in with GitHub as ${a.builder_login} to claim this.`);
+    if (!a.builder_github_id && a.repo) {   // older pages: the owner's id straight from GitHub (logins can be renamed and reused)
+      const repo = await gh(env, `/repos/${a.repo}`).catch(() => null);
+      if (!repo || !repo.owner || !repo.owner.id) fail(503, 'Couldn\'t check GitHub just now. Try again in a bit.');
+      a.builder_github_id = repo.owner.id;
+      await env.DB.prepare('UPDATE apps SET builder_github_id = ? WHERE id = ? AND builder_github_id IS NULL').bind(repo.owner.id, a.id).run();
+    }
+    if (!ghOwner(user, a)) fail(403, `Only the GitHub account ${a.builder_login} can claim this.`);
+  } else {
+    // a moderator's lock also stops trust claims (a claim would unlock the page for the claimer)
+    if (a.locked && !user.mod) fail(403, LOCKED);
+    if (!user.mod) await rateLimit(env, 'claim:' + user.id, now() - user.created_at < 7 * DAY ? 2 : 5, DAY, 'That\'s the most apps you can claim in a day. Try again tomorrow.');
+  }
+  await ensureBase(env, a, await wikiState(env, a));
+  const before = await wikiState(env, a);
+  // a website page with no Built by name gets the claimer's public name (cards and boards show "by <name>")
+  const done = await env.DB.prepare(`UPDATE apps SET claimed_by = ?, updated_at = ?,
+      builder_name = CASE WHEN source = 'website' AND IFNULL(builder_name, '') = '' THEN ? ELSE builder_name END WHERE id = ? AND claimed_by IS NULL`)
+    .bind(user.id, now(), user.hide_people ? null : publicName(user), a.id).run();   // hidden people stay unnamed
   if (!done.meta.changes) fail(409, 'This app is already claimed.');
+  try {   // a line in the page history; the claim stands either way
+    const fresh = await getAppRow(env, slug), after = await wikiState(env, fresh);
+    await revInsert(env, fresh, user, CLAIMED, changedKeys(before, after), after, null).run();
+  } catch (e) { console.error('claim history', slug, e && e.message); }
   let shots = 0;
-  try { shots = await claimPictures(env, user, slug); } catch (e) { console.error('claim pictures', slug, e && e.message); }   // the claim stands either way
+  if (a.source === 'github') { try { shots = await claimPictures(env, user, slug); } catch (e) { console.error('claim pictures', slug, e && e.message); } }   // the claim stands either way
   return json({ ok: true, shots });
+}
+
+// Taking the builder off a page (Danny 12/20): the builder (gives it up) or a moderator (a wrong claim).
+// The builder's own pieces go with them: their Support link (a tip jar) and their pinned walkthrough's pin.
+// One line in the page history; a moderator's removal also goes in the moderator log.
+async function unclaim(env, user, slug) {
+  needUser(user);
+  const a = await getAppRow(env, slug);
+  if (!a || !canSeeHidden(user, a)) fail(404, 'Not found.');
+  if (!a.claimed_by) fail(409, 'Nobody has claimed this app.');
+  const cu = await env.DB.prepare('SELECT id, name, username, github_login, email, github_id, role FROM users WHERE id = ?').bind(a.claimed_by).first();
+  if (!mayUnclaim(env, user, a, cu)) fail(403, user.mod ? 'Only Danny can take the builder off this page.' : 'Only the builder or a moderator can take the builder off.');
+  const self = user.id === a.claimed_by;
+  await ensureBase(env, a, await wikiState(env, a));
+  const before = await wikiState(env, a);
+  const res = await env.DB.batch([
+    env.DB.prepare(`UPDATE apps SET claimed_by = NULL, support_url = NULL, updated_at = ?,
+        builder_name = CASE WHEN source = 'website' AND builder_name = ? THEN NULL ELSE builder_name END WHERE id = ? AND claimed_by = ?`)
+      .bind(now(), cu ? publicName(cu) : null, a.id, a.claimed_by),
+    env.DB.prepare('UPDATE videos SET pinned = 0 WHERE app_id = ? AND pinned = 1 AND (SELECT claimed_by FROM apps WHERE id = ?) IS NULL').bind(a.id, a.id),
+  ]);
+  if (!res[0].meta.changes) fail(409, 'The builder just changed. Reload and try again.');
+  try {
+    const fresh = await getAppRow(env, slug);
+    const after = await wikiState(env, fresh);
+    const st = [revInsert(env, fresh, user, self ? GAVE_UP : UNCLAIMED, changedKeys(before, after), after, null)];
+    if (!self) st.push(logStmt(env, user, 'unclaim', 'app', a.id, `${a.name}: ${(cu && (cu.name || cu.username || cu.github_login)) || 'someone'}`));
+    await env.DB.batch(st);
+  } catch (e) { console.error('unclaim history', slug, e && e.message); }
+  return json({ ok: true });
 }
 // On claim: if the page has no pictures yet, or still links GitHub pictures, copy them in (old links first, then
 // everything the repo shows), as one page edit by the builder. Pages with only our own copies are left alone.
@@ -2752,7 +2822,7 @@ const BOARD_VOTES = `SELECT v.app_id, COUNT(*) AS n FROM votes v JOIN users vu O
 const byScore = (a, b) => b.score - a.score || sortKey(a.name).localeCompare(sortKey(b.name));
 // A wiki edit counts unless: it's the page's starting row, it's a walkthrough add (counted as a walkthrough),
 // a later restore undid it, or it's someone restoring away their own edit. Only on visible apps.
-const COUNTED_EDIT = `r.summary NOT IN ('Started the page', 'Added a walkthrough', 'Pinned the builder''s walkthrough')
+const COUNTED_EDIT = `r.summary NOT IN ('Started the page', 'Added a walkthrough', 'Pinned the builder''s walkthrough', '${CLAIMED}', '${GAVE_UP}', '${UNCLAIMED}')
   AND NOT EXISTS (SELECT 1 FROM revisions x WHERE x.app_id = r.app_id AND x.revert_of IS NOT NULL AND x.id > r.id AND x.revert_of < r.id)
   AND NOT (r.revert_of IS NOT NULL AND EXISTS (SELECT 1 FROM revisions y WHERE y.app_id = r.app_id AND y.user_id = r.user_id AND y.id > r.revert_of AND y.id < r.id))`;
 
@@ -2889,7 +2959,7 @@ async function personData(env, id) {
   if (!builtRows.length && !all.added && !all.edits && !all.walks && !hasProfile) return null;
   const { results: revs } = await env.DB.prepare(
     `SELECT r.id, r.summary, r.fields, r.revert_of, r.created_at, a.slug, a.name FROM revisions r JOIN apps a ON a.id = r.app_id AND a.hidden = 0
-     WHERE r.user_id = ? AND r.summary != 'Started the page' ORDER BY r.id DESC LIMIT 10`).bind(u.id).all();
+     WHERE r.user_id = ? AND r.summary != 'Started the page' AND ${NOT_CLAIM_LINE} ORDER BY r.id DESC LIMIT 10`).bind(u.id).all();
   const edits = revs.map(r => ({ type: r.revert_of ? 'restore' : /walkthrough/.test(r.summary) ? (/^Took off/.test(r.summary) ? 'video_off' : 'video') : 'edit',
     rev: r.id, slug: r.slug, app: r.name, what: [...new Set(arr(r.fields).filter(k => k !== 'videos').map(k => KEY_WORD[k]).filter(Boolean))], at: r.created_at }));
   const adds = addedRows.slice(0, 10).map(a => ({ type: 'added', slug: a.slug, app: a.name, at: a.created_at }));
@@ -3181,10 +3251,11 @@ async function route(req, env, ctx) {
     if (m === 'PUT') return editApp(req, env, user, mm[1]);
     if (m === 'DELETE') return removeApp(env, user, mm[1]);
   }
-  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/(vote|claim|comments|videos)$/)) && m === 'POST') {
+  if ((mm = p.match(/^\/api\/apps\/([a-z0-9-]{1,60})\/(vote|claim|unclaim|comments|videos)$/)) && m === 'POST') {
     const [, slug, what] = mm;
     if (what === 'vote') return vote(env, user, slug);
     if (what === 'claim') return claim(env, user, slug);
+    if (what === 'unclaim') return unclaim(env, user, slug);
     if (what === 'comments') return addComment(req, env, user, slug);
     if (what === 'videos') return addVideo(req, env, user, slug);
   }

@@ -1,9 +1,8 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261219fk';
-import { openEditor } from './edit.js?v=20261219fk';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261220sc';
+import { openEditor } from './edit.js?v=20261220sc';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
-const CONTACT = 'danny@wasound.com';
 
 const initials = n => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
 const fmtDur = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
@@ -160,17 +159,18 @@ function builtBy() {
   const nm = pr.id ? `<a href="${pr.username && /^[A-Za-z0-9_-]{3,30}$/.test(pr.username) ? '/people/' + pr.username : '/people/' + Number(pr.id)}">${esc(who)}</a>` : esc(who);
   const links = blinks.map(l => LINK_ICON[l.kind] ? `<a href="${esc(safeUrl(l.url))}" rel="noopener nofollow" target="_blank"><svg><use href="#${LINK_ICON[l.kind][0]}"/></svg>${LINK_ICON[l.kind][1]}</a>` : '').join('');
   const note = a.source === 'github' ? 'From the GitHub repo owner' : 'Named by the person who shared it';
+  // Self-claim (Danny 12/20): no email, no Danny step. Website apps: say so (trust). GitHub apps: the repo owner's GitHub sign-in.
   let claim = '';
-  if (unclaimed && a.can_claim) {
+  if (unclaimed && a.can_claim && a.source === 'website') {
+    claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Claim it to get the builder badge here and on your profile. Then only you edit the Built by box and download link, your video gets pinned, and you can add a Support link.<button class="btn" type="button" id="claimbtn"><svg><use href="#check"/></svg>I built this: claim it</button></div>`;
+  } else if (unclaimed && a.can_claim) {
     const u = state.me.user;
     let btn;
     if (u && a.is_owner) btn = '<button class="btn" type="button" id="claimbtn"><svg viewBox="0 0 16 16"><use href="#gh"/></svg>Claim this app</button>';
     else if (u && u.github_login) btn = `<p class="ghost-note" style="margin:var(--s2) 0 0">You're signed in as ${esc(u.github_login)}. Only ${esc(b.login)} can claim this.</p>`;
     else if (state.me.github) btn = `<a class="btn" href="/api/auth/github?next=${encodeURIComponent(location.pathname)}"><svg viewBox="0 0 16 16"><use href="#gh"/></svg>Claim this app</a>`;
     else btn = '<p class="ghost-note" style="margin:var(--s2) 0 0">GitHub sign-in is coming soon.</p>';
-    claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Sign in with the GitHub account that owns the repo. Then the Built by box and the download link are yours alone, your video is pinned, and you can add a Support link.${btn}</div>`;
-  } else if (unclaimed && a.source === 'website') {
-    claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Email <a href="mailto:${CONTACT}?subject=${encodeURIComponent('Claim ' + a.name + ' on DJ AppShare')}">${CONTACT}</a> from your app's domain and Danny will hand it over.</div>`;
+    claim = `<div class="claimbox" style="display:block"><b>Did you build this?</b>Sign in with the GitHub account that owns the repo (${esc(b.login)}) to get the builder badge here and on your profile. Then only you edit the Built by box and download link, your video gets pinned, and you can add a Support link.${btn}</div>`;
   }
   const contrib = a.contributors || [];
   const shown = contrib.slice(0, 5).map(c => `<b>${esc(c.who)}</b>`);
@@ -231,7 +231,8 @@ function facts() {
     <div class="editlinks">
       <a class="linkbtn" href="/app/${a.slug}/history">Page history</a>
       <button class="linkbtn" type="button" id="reportapp">Report this page</button>
-      ${a.can_remove ? '<button class="linkbtn" type="button" id="removeapp">Remove this page</button>' : ''}
+      ${a.can_unclaim ? `<button class="linkbtn danger" type="button" id="unclaimbtn">${a.is_builder ? 'Remove me as the builder' : 'Remove builder'}</button>` : ''}
+      ${a.can_remove ? '<button class="linkbtn danger" type="button" id="removeapp">Remove this page</button>' : ''}
     </div>
   </div>`;
 }
@@ -351,7 +352,14 @@ function wire() {
       return;
     }
     if (t.closest('#claimbtn')) {
+      if (!requireUser()) return;
       try { const r = await api(`/api/apps/${a.slug}/claim`, { method: 'POST' }); await refresh(); toast(r.shots ? `Claimed. It's yours now. Copied ${plural(r.shots, 'screenshot')} from GitHub.` : 'Claimed. It\'s yours now.'); } catch (x) { toast(x.message); }
+    }
+    if (t.closest('#unclaimbtn')) {
+      const who = (a.builder_profile && a.builder_profile.name) || a.builder.name || 'the builder';
+      if (!confirm(a.is_builder ? `Remove yourself as the builder of ${a.name}? Your builder badge and your Support link come off this page. You can claim it again later.`
+        : `Remove ${who} as the builder of ${a.name}? Their builder badge and Support link come off, and the page opens up to everyone again. It goes in the page history.`)) return;
+      try { await api(`/api/apps/${a.slug}/unclaim`, { method: 'POST' }); await refresh(); toast(a.source === 'github' ? 'Builder removed. The repo owner can claim it again.' : 'Builder removed. Anyone signed in can claim this app now.'); } catch (x) { toast(x.message); }
     }
   });
 

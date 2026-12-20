@@ -1269,3 +1269,16 @@ html[data-fun="on"] .histpage > :not(.revs) {
 .field .guess b { font-weight: 600; color: var(--ink); }
 .drop .pvs .pv .cover { position: absolute; left: 4px; bottom: 4px; padding: 1px 6px; border-radius: 999px; font: 600 10px/16px var(--mono); background: var(--accent); color: var(--accent-ink); }
 .drop .pvs .pv .src { position: absolute; left: 4px; top: 4px; padding: 1px 6px; border-radius: 999px; font: 500 9px/15px var(--mono); background: rgba(0,0,0,.72); color: #fff; }
+
+/* Self-claim (Danny 12/20): "I am the builder" on the Share form */
+.field label.ibuilt { display: flex; gap: var(--s3); align-items: flex-start; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--card); padding: var(--s3) var(--s4); cursor: pointer; font-weight: 400; }
+.field label.ibuilt:has(input:checked) { border-color: var(--accent); background: var(--accent-wash); }
+.ibuilt input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+.ibuilt b { display: block; color: var(--ink); }
+.ibuilt .sub { display: block; color: var(--ink-2); font-size: var(--t-sm); }
+.ibuiltmsg { margin: var(--s2) 0 0; font-size: var(--t-sm); color: var(--ink-2); background: var(--card); padding: 8px 12px; border-radius: 8px; }   /* own backing: readable over the rain (Sloane) */
+.ibuiltmsg.no { color: var(--accent); font-weight: 500; }
+.ibuiltmsg a { color: inherit; text-decoration: underline; }
+/* Remove builder / Remove this page: red, a little apart from Page history and Report (Sloane 12/20) */
+.facts .editlinks .linkbtn.danger { color: var(--accent); }
+.facts .editlinks :not(.danger) + .danger { margin-top: 6px; }

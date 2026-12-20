@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261219fk';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261220sc';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -105,7 +105,7 @@ const VIEWS = {
     const r = await api('/api/admin/log');
     $('#count').textContent = 'Last ' + plural(r.log.length, 'action');
     const WORD = { hide: 'hid', unhide: 'unhid', remove: 'removed', delete_comment: 'deleted a comment:', delete: 'deleted a comment:', lock: 'locked', unlock: 'unlocked',
-      revert: 'reverted', ban: 'banned', unban: 'unbanned', make_mod: 'made a moderator:', remove_mod: 'removed a moderator:', dismiss: 'cleared reports on', link_ok: 'marked the link fine:', edit_locked: 'edited a locked page:', remove_video: 'took off a walkthrough on', clear_photo: 'cleared the photo of', delete_photo: 'deleted for good the photo of', clear_profile: 'cleared the profile text of', allow_photo: 'allowed a new photo for' };
+      revert: 'reverted', ban: 'banned', unban: 'unbanned', make_mod: 'made a moderator:', remove_mod: 'removed a moderator:', dismiss: 'cleared reports on', link_ok: 'marked the link fine:', unclaim: 'took the builder off', edit_locked: 'edited a locked page:', remove_video: 'took off a walkthrough on', clear_photo: 'cleared the photo of', delete_photo: 'deleted for good the photo of', clear_profile: 'cleared the profile text of', allow_photo: 'allowed a new photo for' };
     return list(r.log.map(l => row(`${esc(l.who || 'someone')} ${esc(WORD[l.action] || l.action)} ${esc(l.detail || '')}`,
       `${pill(l.target_type)} ${when(l.created_at)}`, '', '')), 'No moderator actions yet.');
   },

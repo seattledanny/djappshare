@@ -11,9 +11,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/node_modules/.bin/wrangler"
 OUTD="$ROOT/.test-results"; mkdir -p "$OUTD"
-SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 webfetch fork launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
+SUITES=(${ONLY:-api roles status addons pictures leaderboard profile photorules share round2 webfetch fork selfclaim launch-rename launch-merge})   # launch-* = scripts/launch-test.sh <mode>
 # fewest PASS lines each suite must print (a suite that dies part way can't look green). Raise when tests are added.
-min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; webfetch) echo 59;; fork) echo 30;; launch-*) echo 16;; *) echo 1;; esac; }
+min_pass() { case "$1" in api) echo 58;; roles) echo 60;; status) echo 29;; addons) echo 34;; pictures) echo 47;; leaderboard) echo 68;; profile) echo 68;; photorules) echo 67;; share) echo 41;; round2) echo 149;; webfetch) echo 59;; fork) echo 30;; selfclaim) echo 59;; launch-*) echo 16;; *) echo 1;; esac; }
 SUITE_LIMIT=300   # seconds per suite
 N=$(( ${#SUITES[@]} + 3 ))
 export DEV_SQL_KEY; DEV_SQL_KEY=$(openssl rand -hex 24)
@@ -28,7 +28,7 @@ stop_dev() {
   if [ -n "$STATE" ] && [ -d "$STATE" ]; then rm -rf "$STATE"; fi; STATE=""
 }
 cleanup() { stop_dev; if [ -n "$GH" ]; then kill "$GH" 2>/dev/null; GH=""; fi; if [ -n "$GG" ]; then kill "$GG" 2>/dev/null; GG=""; fi; if [ -n "$FW" ]; then kill "$FW" 2>/dev/null; FW=""; fi
-  rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar /tmp/djas-phr-*.jar /tmp/djas-shr-*.jar /tmp/djas-r2-*.jar; }
+  rm -f /tmp/djas-roles-*.jar /tmp/djas-status-*.jar /tmp/djas-addons-*.jar /tmp/djas-lb-*.jar /tmp/djas-prof-*.jar /tmp/djas-phr-*.jar /tmp/djas-shr-*.jar /tmp/djas-r2-*.jar /tmp/djas-sc-*.jar; }
 trap cleanup EXIT
 trap 'echo; echo "Stopped."; exit 130' INT TERM
 set -m   # background jobs get their own process group, so stopping wrangler also stops its workerd

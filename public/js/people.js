@@ -1,6 +1,6 @@
 // People: A–Z, no ranks. Find a person, Everyone / Builders, letter jump bar. "DJ " is ignored for sorting.
-import { $, api, boot, esc, intro } from './common.js?v=20261219fk';
-import { who, personUrl, handle, plural } from './lbrows.js?v=20261219fk';
+import { $, api, boot, esc, intro } from './common.js?v=20261220sc';
+import { who, personUrl, handle, plural } from './lbrows.js?v=20261220sc';
 
 const key = n => String(n).replace(/^dj\s+/i, '').toLowerCase();
 const letterOf = n => { const c = key(n).charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
