@@ -4,7 +4,7 @@ import { usernameProblem, usernameCandidates, USERNAME_MAX } from './usernames.j
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
-const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
+const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS', 'Android'];
 const REPORT_REASONS = ['spam', 'broken', 'malware', 'other'];
 const HIDE_AT = 3;
 const DAY = 86400;
