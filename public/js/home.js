@@ -37,11 +37,27 @@ function outLink(a) {
   return '';
 }
 
+function timeAgo(unixSec) {
+  if (!unixSec) return '';
+  const secs = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  if (secs < 60) return 'just now';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${plural(mins, 'min')} ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${plural(hours, 'hour')} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${plural(days, 'day')} ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${plural(months, 'month')} ago`;
+  return `${plural(Math.floor(months / 12), 'year')} ago`;
+}
+
 function row(a, i) {
   const shot = a.shots[0]
     ? `<a class="shot" href="/app/${a.slug}" tabindex="-1" aria-hidden="true"><img src="${esc(safeUrl(a.shots[0]))}" alt="" loading="${i < 4 ? 'eager' : 'lazy'}" decoding="async"></a>`
     : `<a class="shot none" href="/app/${a.slug}" tabindex="-1" aria-hidden="true">no screenshot</a>`;
   const chips = chipsOf(a);
+  const updated = a.updated_at ? `<span class="updated">Updated ${timeAgo(a.updated_at)}</span>` : '';
   return `<li class="app" data-slug="${a.slug}">
     <div class="vote">
       <button class="up" type="button" aria-pressed="${a.voted}" aria-label="Vote up ${esc(a.name)}">${UP}</button>
@@ -55,8 +71,7 @@ function row(a, i) {
         <span class="cat">${esc(a.category)}</span>${chips.map((t, i) => `<span class="tag static${i > 2 ? ' hide-m' : ''}">${esc(t)}</span>`).join('')}
       </div>
       <div class="byline">
-        ${a.builder.name ? `<span>by ${esc(a.builder.name)}</span>` : ''}<a href="/app/${a.slug}#comments">${plural(a.comments, 'comment')}</a>${outLink(a)}${ghStats(a)}
-      </div>
+        ${a.builder.name ? `<span>by ${esc(a.builder.name)}</span>` : ''}<a href="/app/${a.slug}#comments">${plural(a.comments, 'comment')}</a>${updated}${outLink(a)}${ghStats(a)}      </div>
     </div>
   </li>`;
 }

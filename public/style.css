@@ -264,6 +264,17 @@ textarea::placeholder, .field input::placeholder { color: var(--ink-3); }
 .byline a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .byline .out { color: var(--ink); font-weight: 600; }
 .byline .out:hover { color: var(--accent); }
+@media (max-width:450px){
+  .byline > * + *::before{
+    content:none;
+    margin:0;
+  }
+  .byline{
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
 @media (max-width: 820px) {
   .byline > span:first-child { display: none; }
   .byline > span:first-child + *::before { content: none; margin: 0; }
