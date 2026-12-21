@@ -1175,8 +1175,10 @@ function guessFrom(text, hrefs, ld) {
   P('iOS', /\bios\b|iphone|ipad/.test(os) || iosText || iosLink, /\bios|iphone|ipad/.test(os) ? 'the page\'s app data' : iosText ? `says "${iosText[0]}"` : 'an App Store link');
   const webText = t.match(/\bweb app\b|\bin (?:your|the|any) browser\b|\bbrowser[- ]based\b|\bno (?:download|install(?:ation)?) (?:needed|required)\b|\bruns (?:right )?in (?:your|the) browser\b|\bonline tool\b/);
   P('Web', /\bweb\b|browser/.test(os) || webText, webText ? `says "${webText[0]}"` : 'the page\'s app data');
-  if (/\bandroid\b/.test(t) || /play\.google\.com\/store\/apps/.test(links) || /android/.test(os)) also.push('Android');
-
+  const androidText = t.match(/\bandroid\b/);
+  const androidLink = /play\.google\.com\/store\/apps/.test(links);
+  P('Android', /android/.test(os) || androidText || androidLink, /android/.test(os) ? 'the page\'s app data' : androidText ? `says "${androidText[0]}"` : 'a Google Play link');
+  
   const price = [], pwhy = [];
   const Q = (name, hit, reason) => { if (hit && !price.includes(name)) { price.push(name); pwhy.push(`${name}: ${reason}`); } };
   const offers = ld.flatMap(x => [].concat(x.offers || [])).filter(o => o && typeof o === 'object').slice(0, 10);
