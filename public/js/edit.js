@@ -3,7 +3,7 @@ import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, ra
 
 const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
-const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
+const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS', 'Android'];
 const MAX_SHOTS = 8;
 
 let box, current;

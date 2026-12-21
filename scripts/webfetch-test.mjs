@@ -67,9 +67,8 @@ console.log('Step 1 of 2: Website Fetch code (no server)');
   check(t1 === 'This app does one thing well, and it does it fast.' && t2.length <= 120 && t2.endsWith('…') && W.trimTo('short', 120) === 'short', 'one line: cut at a sentence end, else at a word with …, never over 120', JSON.stringify([t1, t2.length]));
   check(W.dropBlocks('a<script>x</script>b<SCRIPT src=1>y</script >c<script>never closed', ['script']) === 'abc' && W.dropComments('a<!-- x -->b<!-- open') === 'ab', 'scripts, styles and comments dropped (even unclosed ones)');
   const g = W.guessFrom('Runs on macOS and Windows 11. Also Linux (AppImage). $19.99 once. iPhone app soon. Android too.', ['https://x.gumroad.com/l/a'], []);
-  check(JSON.stringify(g.platforms) === '["Mac","Windows","Linux","iOS"]' && JSON.stringify(g.pricing) === '["Paid"]' && g.also.includes('Android') && g.hints.length === 5,
-    'guesses: platforms from the words, Paid from a price, Android noted (not a choice here)', JSON.stringify(g));
-  const g2 = W.guessFrom('A free and open source DJ tool that runs in your browser. Browser windows stay open.', ['https://github.com/a/b'], []);
+  check(JSON.stringify(g.platforms) === '["Mac","Windows","Linux","iOS","Android"]' && JSON.stringify(g.pricing) === '["Paid"]' && g.hints.length === 6,
+  'guesses: platforms from the words including Android, Paid from a price', JSON.stringify(g));const g2 = W.guessFrom('A free and open source DJ tool that runs in your browser. Browser windows stay open.', ['https://github.com/a/b'], []);
   check(JSON.stringify(g2.platforms) === '["Web"]' && JSON.stringify(g2.pricing) === '["Free","Open source"]', 'guesses: Web + Free + Open source; the word "windows" alone is not Windows', JSON.stringify(g2));
   const g3 = W.guessFrom('Mixing tracks and soundtracks.', [], [{ operatingSystem: 'iOS', offers: { price: '2.99' } }]);
   check(JSON.stringify(g3.platforms) === '["iOS"]' && JSON.stringify(g3.pricing) === '["Paid"]', 'guesses: the page\'s app data (JSON-LD) counts', JSON.stringify(g3));
@@ -83,9 +82,9 @@ console.log('Step 1 of 2: Website Fetch code (no server)');
   check(r.about && r.about.startsWith('BeatGrid reads every track') && r.about.includes('Serato, rekordbox') && !/cookie|navigation|script text|style text|Copyright|<|Short line/i.test(r.about),
     'site: about = the real paragraphs, plain text (no nav, footer, cookie note, script, style or HTML)', JSON.stringify(r.about));
   check(r.website === 'https://www.beatgrid-demo.com/', 'site: website = the canonical link', r.website);
-  check(JSON.stringify(r.platforms) === '["Mac","Windows"]' && JSON.stringify(r.pricing) === '["Paid"]' && r.also.includes('Android'), 'site: guessed Mac + Windows, Paid; Android noted', JSON.stringify([r.platforms, r.pricing, r.hints]));
-  check(r.shots.length === 5 && r.shots.every(s => IMG.test(s)) && r.shot_meta.map(x => x.from).join() === 'social,social,page,page,page',
-    'site pictures: og:image + twitter:image first, then the big page pictures; all our own copies', JSON.stringify(r.shot_meta));
+  check(JSON.stringify(r.platforms) === '["Mac","Windows","Android"]' && JSON.stringify(r.pricing) === '["Paid"]',
+  'site: guessed Mac + Windows + Android, Paid', JSON.stringify([r.platforms, r.pricing, r.hints]));
+  check(r.shots.length === 5 && r.shots.every(s => IMG.test(s)) && r.shot_meta.map(x => x.from).join() === 'social,social,page,page,page', 'site pictures: og:image + twitter:image first, then the big page pictures; all our own copies', JSON.stringify(r.shot_meta));
   const sizes = r.shot_meta.map(x => `${x.w}x${x.h}`).join();
   check(sizes === '1200x630,1200x600,1280x800,1600x1000,900x600', 'site pictures: the widest srcset one; logo, icon, tiny, tracking pixel, svg, inline, broken and repeats dropped; http picture upgraded to https', sizes);
   const hits = await (await fetch(FW + '/__hits')).json();
