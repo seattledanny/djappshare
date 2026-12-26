@@ -1,4 +1,4 @@
-import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261220sc';
+import { $, $$, api, boot, esc, safeUrl, host, reveal, stagger, toast, requireUser, openSignin, state, UP, wireRadio, radioValue, betaBadge, intro } from './common.js?v=20261226vc';
 
 const qs = new URLSearchParams(location.search);
 const editSlug = qs.get('edit');

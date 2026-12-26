@@ -98,7 +98,7 @@ ct=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$B$U"); [ "$ct" = "
 r=$(post /api/apps "{\"source\":\"website\",\"website_url\":\"example.org\",\"name\":\"Test Site App\",\"tagline\":\"Just a test\",\"category\":\"Other\",\"pricing\":[\"Paid\"],\"platforms\":[\"Windows\"],\"shots\":[\"$U\"],\"builder_name\":\"Someone Else\"}")
 S2=$(echo "$r" | python3 -c "import json,sys;print(json.load(sys.stdin).get('slug',''))"); [ -n "$S2" ] && ok "website app posted" || bad "web post" "$r"
 r=$(curl -s -b $J "$B/api/apps/$S2" | python3 -c "import json,sys;a=json.load(sys.stdin)['app'];print(a['website_url'],a['builder']['name'],a['claimed'],a['shots'])"); echo "  web app: $r"
-r=$(put /api/apps/$S2 "{\"name\":\"Test Site App 2\",\"tagline\":\"Edited\",\"website_url\":\"https://example.org\",\"category\":\"Other\",\"pricing\":[\"Paid\"],\"platforms\":[\"Windows\"],\"shots\":[\"$U\"]}"); echo "$r" | grep -q ok && ok "sharer edited" || bad "edit" "$r"
+r=$(put /api/apps/$S2 "{\"name\":\"Test Site App 2\",\"tagline\":\"Edited\",\"website_url\":\"https://example.org\",\"category\":\"Video\",\"pricing\":[\"Paid\"],\"platforms\":[\"Windows\"],\"shots\":[\"$U\"]}"); echo "$r" | grep -q ok && ok "sharer edited" || bad "edit" "$r"
 J1=$J; J=$(mktemp)
 r=$(post /api/auth/email '{"email":"third@example.com"}'); T=$(echo "$r" | python3 -c "import json,sys;print(json.load(sys.stdin)['dev'].split('t=')[1])")
 curl -s -b $J -c $J -H "$O" -o /dev/null -X POST "$B/api/auth/verify" -d "t=$T"; post /api/me/name '{"name":"third.dj"}' >/dev/null

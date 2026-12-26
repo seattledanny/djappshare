@@ -1,6 +1,6 @@
 // DJ AppShare back end (/admin, 12/18). Moderators and the admin. The server checks the role on every call;
 // this page only hides buttons someone can't use.
-import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261220sc';
+import { $, $$, api, boot, esc, ago, plural, toast, stagger, intro } from './common.js?v=20261226vc';
 
 const TABS = [
   ['overview', 'Overview'], ['reports', 'Reports'], ['apps', 'Apps'], ['users', 'Users'],
@@ -71,7 +71,7 @@ const VIEWS = {
     const r = await api('/api/admin/apps?q=' + encodeURIComponent(q));
     $('#count').textContent = plural(r.apps.length, 'app') + (q ? ` matching “${q}”` : '');
     return list(r.apps.map(a => row(appLink(a.slug, a.name),
-      `${state(a.hidden)} ${a.locked ? pill('locked', 'ink') : ''} ${a.claimed ? pill('claimed') : ''} started by ${esc(a.started_by || 'someone')} · ${plural(a.revisions, 'version')} · ${plural(a.votes, 'vote')} · ${a.reports ? plural(a.reports, 'report') + ' · ' : ''}updated ${when(a.updated_at)}`, '',
+      `${state(a.hidden)} ${a.locked ? pill('locked', 'ink') : ''} ${a.claimed ? pill('claimed') : ''} added by ${esc(a.started_by || 'someone')} · ${plural(a.revisions, 'version')} · ${plural(a.votes, 'vote')} · ${a.reports ? plural(a.reports, 'report') + ' · ' : ''}updated ${when(a.updated_at)}`, '',
       `<a class="btn" href="/app/${esc(a.slug)}/history">History</a>`
       + (a.hidden === 2 ? (me.admin ? btn('Bring back', { t: 'app', id: a.id, a: 'unhide' }) : '')
         : (a.locked ? btn('Unlock', { t: 'app', id: a.id, a: 'unlock' }) : btn('Lock edits', { t: 'app', id: a.id, a: 'lock' }))
@@ -96,7 +96,7 @@ const VIEWS = {
   async edits() {
     const r = await api('/api/admin/edits');
     $('#count').textContent = 'Last ' + plural(r.edits.length, 'edit');
-    return list(r.edits.map(e => row(`${appLink(e.slug, e.app_name)} · ${esc(e.summary)}`,
+    return list(r.edits.map(e => row(`${appLink(e.slug, e.app_name)} · ${e.summary === 'Started the page' ? 'Added the page' : esc(e.summary)}`,
       `by ${esc(e.who || 'someone')} ${e.new_account ? pill('new account') : ''} ${e.banned ? pill('banned', 'red') : ''} ${e.revert_of ? pill('restore') : ''} ${e.locked ? pill('locked', 'ink') : ''} · ${when(e.created_at)}`, '',
       `<a class="btn" href="/app/${esc(e.slug)}/history">Review and revert</a>`
       + (e.user_id && !e.banned && e.user_id !== me.id ? btn('Ban', { u: e.user_id, ua: 'ban', name: e.who || 'this person' }) : ''))), 'No edits yet.');

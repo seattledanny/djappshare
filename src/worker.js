@@ -2,7 +2,7 @@
 // Static pages live in ./public (Workers static assets). D1 = DB, R2 = SHOTS, Email = EMAIL.
 import { usernameProblem, usernameCandidates, USERNAME_MAX } from './usernames.js';
 
-const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
+const CATEGORIES = ['Library & prep', 'Performance', 'Video', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
 const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
 const REPORT_REASONS = ['spam', 'broken', 'malware', 'other'];

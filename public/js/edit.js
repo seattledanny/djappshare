@@ -1,7 +1,7 @@
 // Wiki editor: one dialog, a form per page section. Saves only that section's fields.
-import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue, state, plural } from './common.js?v=20261220sc';
+import { $, $$, api, esc, safeUrl, openDialog, closeDialog, toast, wireRadio, radioValue, state, plural } from './common.js?v=20261226vc';
 
-const CATEGORIES = ['Library & prep', 'Performance', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
+const CATEGORIES = ['Library & prep', 'Performance', 'Video', 'Controllers & MIDI', 'Lights & visuals', 'Business & CRM', 'Utilities', 'Other'];
 const PRICING = ['Free', 'Paid', 'Open source'];
 const PLATFORMS = ['Mac', 'Windows', 'Linux', 'Web', 'iOS'];
 const MAX_SHOTS = 8;

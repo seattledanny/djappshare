@@ -1,5 +1,5 @@
 // Page history: every change to one app page, a diff for each, and one-click restore.
-import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser, intro } from './common.js?v=20261220sc';
+import { $, api, boot, esc, safeUrl, host, fmtDate, ago, plural, reveal, stagger, toast, requireUser, intro } from './common.js?v=20261226vc';
 
 const slug = (location.pathname.match(/^\/app\/([a-z0-9-]{1,60})\/history/) || [])[1];
 const LABEL = {
@@ -107,6 +107,7 @@ function summaryOf(r) {
     const t = H.revisions.find(x => x.id === r.revert_of);
     return t ? `Put back ${esc(t.who)}'s version from ${when(t.created_at)}` : 'Put back an earlier version';
   }
+  if (r.summary === 'Started the page') return 'Added the page';   // saved wording stays: the worker filters on it
   return esc(r.summary);
 }
 
@@ -133,7 +134,7 @@ function render() {
         <div class="diff" hidden></div>
       </li>`).join('')}</ol>
     ${total > revs.length ? '<p class="ghost">Showing the latest 100 changes.</p>' : ''}
-    <p class="smallnote">Started by <b>${esc(app.started_by)}</b>. ${plural(total - 1, 'change')} since.</p>`;
+    <p class="smallnote">Added by <b>${esc(app.started_by)}</b>. ${plural(total - 1, 'change')} since.</p>`;
   stagger([...document.querySelectorAll('.rev')]);
 }
 

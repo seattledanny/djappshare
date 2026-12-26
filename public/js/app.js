@@ -1,5 +1,5 @@
-import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261220sc';
-import { openEditor } from './edit.js?v=20261220sc';
+import { $, $$, api, boot, esc, safeUrl, host, fmtDate, ago, plural, bump, reveal, stagger, toast, requireUser, openDialog, closeDialog, state, UP, betaBadge, GH_NOTE, intro } from './common.js?v=20261226vc';
+import { openEditor } from './edit.js?v=20261226vc';
 
 const boot0 = JSON.parse($('#data').textContent || '{}');
 let a = boot0.app;
@@ -52,7 +52,7 @@ function head() {
   return `
   <div class="crumbrow">
     <nav class="crumb"><a href="/">All apps</a> / <a href="/?cat=${encodeURIComponent(a.category)}">${esc(a.category)}</a></nav>
-    <p class="wikibar"><span class="hide-s">Wiki page · ${a.last_edit ? `edited ${ago(a.last_edit.at)} by <b>${esc(a.last_edit.who)}</b>` : `started ${fmtDate(a.created_at, true)} by <b>${esc(a.shared_by)}</b>`}</span><a href="/app/${a.slug}/history"><svg><use href="#clock"/></svg>History${a.edits ? ` <span class="mono">${a.edits}</span>` : ''}</a></p>
+    <p class="wikibar"><span class="hide-s">Wiki page · ${a.last_edit ? `edited ${ago(a.last_edit.at)} by <b>${esc(a.last_edit.who)}</b>` : `added ${fmtDate(a.created_at, true)} by <b>${esc(a.shared_by)}</b>`}</span><a href="/app/${a.slug}/history"><svg><use href="#clock"/></svg>History${a.edits ? ` <span class="mono">${a.edits}</span>` : ''}</a></p>
   </div>
   ${a.hidden ? '<p class="notice warn">Hidden from the list (reports or removed). Only moderators see this.</p>' : ''}
   ${a.page_locked ? (a.is_builder ? '<p class="notice">A moderator locked this page from edits by others. You built this app, so you can still edit it.</p>' : '<p class="notice">A moderator locked this page from edits. Comments still work: leave one if something needs fixing.</p>') : ''}
@@ -185,7 +185,7 @@ function builtBy() {
       ${support()}
     </section>
     <div class="credits">
-      <p class="sharedby">Started by <b>${esc(a.shared_by)}</b> · ${fmtDate(a.created_at)}</p>
+      <p class="sharedby">Added by <b>${esc(a.shared_by)}</b> · ${fmtDate(a.created_at)}</p>
       ${contrib.length ? `<p class="sharedby">Contributors ${shown.join(', ')}${more}</p>` : ''}
     </div>
     ${claim}`;
